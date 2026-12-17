@@ -19,7 +19,8 @@ export function writeJsonAtomic(file, data, mode = 0o644) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(tmp, payload, { mode });
   }
-  if (mode !== 0o644) fs.chmodSync(tmp, mode);
+  // writeFileSync applies the umask; chmod pins the intended mode as before.
+  fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, file);
 }
 
