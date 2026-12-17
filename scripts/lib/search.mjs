@@ -28,7 +28,7 @@ function rawPrefilterNeedles(needles) {
 // narrow the file list before Node opens any files. Returns a Set of matching paths, or null to fall back.
 function rgFilterFiles(projectsDir, files, needle) {
   if (rgAvailable === false || files.length < RG_MIN_FILES) return null;
-  const r = spawnSync("rg", ["-l", "-i", "-F", "--no-ignore", "--hidden", "--no-messages", "--glob", "*.jsonl", "--", needle, projectsDir], {
+  const r = spawnSync("rg", ["-l", "-i", "-F", "--follow", "--no-ignore", "--hidden", "--no-messages", "--glob", "*.jsonl", "--", needle, projectsDir], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     timeout: 5000,
