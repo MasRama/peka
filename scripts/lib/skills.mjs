@@ -74,6 +74,28 @@ export function syncLinks(d, claudeSkillsDir, names = listSkills(d)) {
   return result;
 }
 
+// Read every skill's project tags once and split global vs per-project lists.
+export function partitionSkills(d) {
+  const global = [];
+  const byProject = new Map();
+  for (const name of listSkills(d)) {
+    const tags = skillProjects(d, name);
+    if (!tags.length) {
+      global.push(name);
+    } else {
+      for (const p of tags) {
+        let list = byProject.get(p);
+        if (!list) {
+          list = [];
+          byProject.set(p, list);
+        }
+        list.push(name);
+      }
+    }
+  }
+  return { global, forProject: (project) => (project ? (byProject.get(project) ?? []) : []) };
+}
+
 // Skills without a project tag: Claude Code lists these in every session.
 export function globalSkills(d) {
   return listSkills(d).filter((name) => !skillProjects(d, name).length);
@@ -111,13 +133,13 @@ function writeExclude(file, names, dirName = ".claude") {
 }
 
 // Project skills live in the project's own .claude/skills (or .devin/skills), so other projects never list them.
-export function syncProjectLinks(d, repo, { dirName = ".claude" } = {}) {
+export function syncProjectLinks(d, repo, { dirName = ".claude", skills } = {}) {
   const empty = { created: [], removed: [], conflicts: [] };
   if (!repo?.project || !repo.root) return empty;
   const home = fs.existsSync(d.home) ? fs.realpathSync(d.home) : d.home;
   if (isInside(repo.root, d.home) || isInside(repo.root, home)) return empty;
   const dir = path.join(repo.root, dirName, "skills");
-  const result = syncLinks(d, dir, projectSkills(d, repo.project));
+  const result = syncLinks(d, dir, skills ?? projectSkills(d, repo.project));
   if (fs.existsSync(dir) && repo.exclude) {
     const linked = fs.readdirSync(dir).filter((name) => {
       const target = linkTarget(path.join(dir, name));
@@ -158,9 +180,9 @@ export function skillProjects(d, name) {
 
 // Days a skill has gone unused. A project skill only ages on days one of its projects was
 // worked on, so a rarely needed procedure survives while its project sits idle.
-export function skillAge(d, name, entry, now, projects) {
+export function skillAge(d, name, entry, now, projects, preloadedTags = null) {
   const since = new Date(entry.lastUsed ?? entry.created);
-  const tags = skillProjects(d, name);
+  const tags = preloadedTags ?? skillProjects(d, name);
   if (!tags.length) return (now.getTime() - since.getTime()) / DAY;
   const after = localDate(since);
   const days = new Set();
@@ -201,22 +223,6 @@ export function applyLifecycle(d, usage, now, cfg, projects = loadProjects(d)) {
   return result;
 }
 
-function memoryStats(d) {
-  let files = [];
-  try {
-    files = fs.readdirSync(d.memory).filter((f) => f.endsWith(".md"));
-  } catch {
-    // No memory yet.
-  }
-  let indexLines = 0;
-  try {
-    indexLines = fs.readFileSync(path.join(d.memory, "MEMORY.md"), "utf8").split("\n").filter(Boolean).length;
-  } catch {
-    // No index yet.
-  }
-  return { files: files.length, indexLines };
-}
-
 const PATH_TOKEN = /(?<![\w:@/.~-])(~\/[^\s`'"()<>[\]]+|\/[\w.-]+(?:\/[^\s`'"()<>[\]]*)+)/g;
 const MAX_MISSING = 50;
 
@@ -225,16 +231,26 @@ const REMOTE_LINE = /\b(ssh|server|host|pm2|staging|production|prod)\b|\w@[\w-]+
 
 // Local paths a memory mentions that no longer exist. Lines about other machines are skipped,
 // and so are absolute paths whose top folder is not on this machine (URL routes like /api/x).
-export function missingPaths(text, home) {
+export function missingPaths(text, home, existsCache = null) {
+  const exists = existsCache
+    ? (p) => {
+        let v = existsCache.get(p);
+        if (v === undefined) {
+          v = fs.existsSync(p);
+          existsCache.set(p, v);
+        }
+        return v;
+      }
+    : fs.existsSync;
   const found = [];
   for (const line of String(text).split("\n")) {
     if (REMOTE_LINE.test(line)) continue;
     for (const [token] of line.matchAll(PATH_TOKEN)) {
       const p = token.replace(/[.,;:!?'"`)\]]+$/, "");
       if (p.split("/").filter(Boolean).length < 2) continue;
-      if (!p.startsWith("~/") && !fs.existsSync(`/${p.split("/")[1]}`)) continue;
+      if (!p.startsWith("~/") && !exists(`/${p.split("/")[1]}`)) continue;
       const abs = p.startsWith("~/") ? path.join(home, p.slice(2)) : p;
-      if (!fs.existsSync(abs) && !found.includes(p)) found.push(p);
+      if (!exists(abs) && !found.includes(p)) found.push(p);
     }
   }
   return found;
@@ -244,24 +260,24 @@ function bodyOf(text) {
   return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
-function mentionCount(text, project) {
+function projectRegex(project) {
   const escaped = project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return (String(text).match(new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "gi")) ?? []).length;
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "gi");
 }
 
-// An item is about a project when its name or description names it, or its body names it more
-// than once. A single passing mention ("seen first in X") is not enough.
-function about(item, project) {
-  const fm = readFrontmatter(item.text);
-  if (mentionCount(`${item.name} ${fm.description ?? ""}`, project)) return true;
-  return mentionCount(bodyOf(item.text), project) >= 2;
+function matchCount(text, re) {
+  return (String(text).match(re) ?? []).length;
 }
 
 function section(title, items) {
   return items.length ? ["", `## ${title}`, "", ...items.map((i) => `- ${i}`)] : [];
 }
 
-function storeItems(d) {
+function listingCharsFor(name, fm) {
+  return name.length + String(fm.description ?? "").length + String(fm.when_to_use ?? "").length;
+}
+
+export function readStoreItems(d) {
   const skills = listSkills(d).map((name) => {
     let raw = "";
     try {
@@ -269,17 +285,11 @@ function storeItems(d) {
     } catch {
       // Listed skills have a SKILL.md; a race just leaves it empty.
     }
-    return { name, raw, tags: projectsOf(readFrontmatter(raw)) };
+    const fm = readFrontmatter(raw);
+    const tags = projectsOf(fm);
+    return { name, raw, fm, tags, listingChars: listingCharsFor(name, fm) };
   });
-  const memories = readMemories(d).map((m) => {
-    let raw = "";
-    try {
-      raw = fs.readFileSync(path.join(d.memory, m.file), "utf8");
-    } catch {
-      // Unreadable: nothing to check.
-    }
-    return { ...m, raw };
-  });
+  const memories = readMemories(d, { includeRaw: true });
   return { skills, memories };
 }
 
@@ -289,21 +299,37 @@ function knownProjects(d, { skills, memories }) {
 }
 
 // Untagged memories and skills that name a project PEKA knows: candidates for a project tag.
-export function untaggedCandidates(d, items = storeItems(d)) {
+export function untaggedCandidates(d, items = readStoreItems(d)) {
   const { known } = knownProjects(d, items);
-  return [
+  if (!known.length) return [];
+  const patterns = known.map((p) => ({ p, re: projectRegex(p) }));
+  const candidates = [
     ...items.memories
       .filter((m) => !m.projects.length)
-      .map((m) => ({ label: `memory ${m.file}`, name: m.file.replace(/\.md$/, ""), text: m.raw })),
-    ...items.skills.filter((k) => !k.tags.length).map((k) => ({ label: `skill ${k.name}`, name: k.name, text: k.raw })),
-  ]
-    .map((item) => ({ label: item.label, hits: known.filter((p) => about(item, p)) }))
-    .filter((x) => x.hits.length)
-    .map((x) => `${x.label}: ${x.hits.join(", ")}`);
+      .map((m) => {
+        const fm = m.fm ?? readFrontmatter(m.raw);
+        return { label: `memory ${m.file}`, header: `${m.file.replace(/\.md$/, "")} ${fm.description ?? ""}`, body: bodyOf(m.raw) };
+      }),
+    ...items.skills
+      .filter((k) => !k.tags.length)
+      .map((k) => {
+        const fm = k.fm ?? readFrontmatter(k.raw);
+        return { label: `skill ${k.name}`, header: `${k.name} ${fm.description ?? ""}`, body: bodyOf(k.raw) };
+      }),
+  ];
+  const out = [];
+  for (const item of candidates) {
+    const hits = [];
+    for (const { p, re } of patterns) {
+      if (matchCount(item.header, re) > 0 || matchCount(item.body, re) >= 2) hits.push(p);
+    }
+    if (hits.length) out.push(`${item.label}: ${hits.join(", ")}`);
+  }
+  return out;
 }
 
 // Skills and memories past their size budget: usually a session log that should be rewritten.
-export function oversizedItems(d, { skills, memories } = storeItems(d)) {
+export function oversizedItems(d, { skills, memories } = readStoreItems(d)) {
   return [
     ...skills.filter((k) => k.raw.length > SKILL_MAX_CHARS).map((k) => `skill ${k.name}: ${k.raw.length} characters (budget ${SKILL_MAX_CHARS})`),
     ...memories
@@ -320,18 +346,37 @@ export const LISTING_BUDGET = 8000;
 // line costs context, so PEKA keeps it to about 2,500 tokens.
 export const MEMORY_INDEX_BUDGET = 10000;
 
-function listingChars(d, name) {
-  let fm = {};
-  try {
-    fm = readFrontmatter(fs.readFileSync(path.join(d.skills, name, "SKILL.md"), "utf8"));
-  } catch {
-    // Unreadable: counts as its name only.
+function readSkillListingStats(d, skills = null) {
+  if (skills) {
+    let count = 0;
+    let chars = 0;
+    for (const k of skills) {
+      if (!k.tags.length) {
+        count++;
+        chars += k.listingChars ?? listingCharsFor(k.name, k.fm ?? readFrontmatter(k.raw));
+      }
+    }
+    return { count, chars };
   }
-  return name.length + String(fm.description ?? "").length + String(fm.when_to_use ?? "").length;
+  let count = 0;
+  let chars = 0;
+  for (const name of listSkills(d)) {
+    let fm = {};
+    try {
+      fm = readFrontmatter(fs.readFileSync(path.join(d.skills, name, "SKILL.md"), "utf8"));
+    } catch {
+      // Unreadable: counts as its name only.
+    }
+    if (!projectsOf(fm).length) {
+      count++;
+      chars += listingCharsFor(name, fm);
+    }
+  }
+  return { count, chars };
 }
 
-export function globalListingChars(d) {
-  return globalSkills(d).reduce((n, name) => n + listingChars(d, name), 0);
+export function globalListingChars(d, skills = null) {
+  return readSkillListingStats(d, skills).chars;
 }
 
 export function memoryIndexChars(d) {
@@ -344,57 +389,72 @@ export function memoryIndexChars(d) {
 
 // What loads into every session and has grown past its budget. The curator must bring each
 // back under; until it does, PEKA asks for a curator run once a day.
-export function budgetProblems(d) {
+export function budgetProblems(d, precomputed = null) {
   const over = (what, chars, budget) =>
     chars > budget ? [`${what}: ${chars} characters, ${chars - budget} over its ${budget} budget`] : [];
+  const listingChars = precomputed?.listingChars ?? globalListingChars(d);
+  const indexChars = precomputed?.indexChars ?? memoryIndexChars(d);
   return [
-    ...over("Global skill listing", globalListingChars(d), LISTING_BUDGET),
-    ...over("MEMORY.md", memoryIndexChars(d), MEMORY_INDEX_BUDGET),
+    ...over("Global skill listing", listingChars, LISTING_BUDGET),
+    ...over("MEMORY.md", indexChars, MEMORY_INDEX_BUDGET),
   ];
 }
 
-export function listingSummary(d) {
-  const count = globalSkills(d).length;
-  const chars = globalListingChars(d);
-  const over = chars > LISTING_BUDGET;
+export function listingSummary(d, precomputed = null) {
+  const stats = precomputed?.listing ?? readSkillListingStats(d);
+  const indexChars = precomputed?.indexChars ?? memoryIndexChars(d);
+  const over = stats.chars > LISTING_BUDGET;
   return [
-    `Global skill listing: ${count} skills, ${chars} characters of names and descriptions (budget about ${LISTING_BUDGET}).`,
+    `Global skill listing: ${stats.count} skills, ${stats.chars} characters of names and descriptions (budget about ${LISTING_BUDGET}).`,
     ...(over ? [`Global skill listing is over budget: tag project-only skills, merge overlapping ones, or archive unused ones.`] : []),
-    `MEMORY.md size: ${memoryIndexChars(d)} characters (budget about ${MEMORY_INDEX_BUDGET}).`,
+    `MEMORY.md size: ${indexChars} characters (budget about ${MEMORY_INDEX_BUDGET}).`,
   ];
 }
 
 export function writeCuratorReport(d, usage, now, { overflow = 0, home = expandHome("~") } = {}) {
   const projects = loadProjects(d);
-  const items = storeItems(d);
+  const items = readStoreItems(d);
   const { skills, memories } = items;
 
-  const rows = skills.map(({ name, tags }) => {
+  const rows = skills.map(({ name, tags, listingChars }) => {
     const u = usage.skills[name] ?? {};
     const last = (u.lastUsed ?? "").slice(0, 10) || "never";
-    const age = u.created || u.lastUsed ? Math.floor(skillAge(d, name, u, now, projects)) : 0;
-    const listed = tags.length ? "—" : listingChars(d, name);
+    const age = u.created || u.lastUsed ? Math.floor(skillAge(d, name, u, now, projects, tags)) : 0;
+    const listed = tags.length ? "—" : listingChars;
     return `| ${name} | ${u.uses ?? 0} | ${last} | ${u.state ?? "active"} | ${u.pinned ? "yes" : "no"} | ${tags.join(", ") || "—"} | ${age} | ${listed} |`;
   });
 
   const { tagged } = knownProjects(d, items);
   const untagged = untaggedCandidates(d, items);
+  const existsCache = new Map();
   const missing = memories
-    .flatMap((m) => missingPaths(bodyOf(m.raw), home).map((p) => `${m.file}: ${p}`))
+    .flatMap((m) => missingPaths(bodyOf(m.raw), home, existsCache).map((p) => `${m.file}: ${p}`))
     .slice(0, MAX_MISSING);
 
   const oversized = oversizedItems(d, items);
-  const stats = memoryStats(d);
+  let indexRaw = "";
+  let hasIndex = false;
+  try {
+    indexRaw = fs.readFileSync(path.join(d.memory, "MEMORY.md"), "utf8");
+    hasIndex = true;
+  } catch {
+    // No index yet.
+  }
+  const indexLines = indexRaw ? indexRaw.split("\n").filter(Boolean).length : 0;
+  const memoryFileCount = memories.length + (hasIndex ? 1 : 0);
+  const listing = readSkillListingStats(d, skills);
+  const precomputed = { listing, listingChars: listing.chars, indexChars: indexRaw.length };
+
   const text = [
     `# PEKA curator report (${now.toISOString().slice(0, 10)})`,
     "",
     `Skills dir: ${d.skills}`,
     `Memory dir: ${d.memory}`,
-    `Memory files: ${stats.files}`,
-    `MEMORY.md lines: ${stats.indexLines}`,
-    ...listingSummary(d),
+    `Memory files: ${memoryFileCount}`,
+    `MEMORY.md lines: ${indexLines}`,
+    ...listingSummary(d, precomputed),
     ...(overflow ? [`MEMORY.md overflow: ${overflow} global memories did not fit; merge or tag some.`] : []),
-    ...section("Must fix: over budget", budgetProblems(d)),
+    ...section("Must fix: over budget", budgetProblems(d, precomputed)),
     "",
     "Age is calendar days since last use for global skills, and days the project was worked on for project skills.",
     "Listing chars is what a global skill adds to the listing in every session (name, description, when_to_use).",

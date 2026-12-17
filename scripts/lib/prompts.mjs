@@ -55,9 +55,9 @@ export function curatorInstruction({ report, d, model, lead = "PEKA maintenance 
   );
 }
 
-function projectBrief(d, project) {
+function projectBrief(d, project, memories = null) {
   if (!project) return [];
-  const entries = projectEntries(d, project);
+  const entries = projectEntries(d, project, memories);
   if (!entries.length) {
     return [`Current project: ${project} (no memories yet). Tag project-specific memories with metadata.project: ${project}.`];
   }
@@ -72,7 +72,11 @@ function readMemoryIndex(d) {
   }
 }
 
-export function sessionBrief(d, project = null, { runtime = "claude", includeMemory = false, cliPath = null } = {}) {
+export function sessionBrief(
+  d,
+  project = null,
+  { runtime = "claude", includeMemory = false, cliPath = null, memories = null, indexText = null } = {},
+) {
   const isDevin = runtime === "devin";
   const skillsPath = isDevin ? "~/.config/devin/skills" : "~/.claude/skills";
   const lines = [
@@ -85,10 +89,10 @@ export function sessionBrief(d, project = null, { runtime = "claude", includeMem
     `- A memory can be out of date. If it conflicts with what you observe now, trust what you observe and fix the memory.`,
     `- Skills PEKA learned are in your skill list: global ones in every session, project ones only in their project. Use one whenever its description fits the task.`,
     ...(isDevin && cliPath ? [`- For /peka:* commands, run the PEKA CLI with: node "${cliPath}" <command>`] : []),
-    ...projectBrief(d, project),
+    ...projectBrief(d, project, memories),
   ];
   if (includeMemory) {
-    const memoryContent = readMemoryIndex(d);
+    const memoryContent = typeof indexText === "string" ? indexText.trim() : readMemoryIndex(d);
     if (memoryContent) lines.push("", "## Global memory index (MEMORY.md)", memoryContent);
   }
   return lines.join("\n");

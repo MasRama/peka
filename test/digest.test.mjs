@@ -71,3 +71,43 @@ test("digest leaves out injected records that are not the user speaking", () => 
   const { text } = buildDigest(file, 0);
   assert.equal(text, "USER: real request");
 });
+
+test("digest incremental fromByte reads only appended lines and falls back on file rewrite", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "peka-digest-byte-"));
+  const file = path.join(dir, "t.jsonl");
+  const line1 = JSON.stringify({ type: "user", message: { content: "first turn" } }) + "\n";
+  const line2 = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "first reply" }] } }) + "\n";
+  const line3 = JSON.stringify({ type: "user", message: { content: "second turn" } }) + "\n";
+  fs.writeFileSync(file, line1 + line2);
+
+  const first = buildDigest(file, 0, { fromByte: 0 });
+  assert.equal(first.toLine, 2);
+  assert.equal(first.toByte, Buffer.byteLength(line1 + line2));
+  assert.match(first.text, /first turn/);
+
+  fs.appendFileSync(file, line3);
+  const inc = buildDigest(file, first.toLine, { fromByte: first.toByte });
+  assert.equal(inc.toLine, 3);
+  assert.equal(inc.toByte, Buffer.byteLength(line1 + line2 + line3));
+  assert.equal(inc.text, "USER: second turn");
+
+  // Rewrite with a shorter file so fromByte is invalid: falls back cleanly.
+  fs.writeFileSync(file, line3);
+  const reset = buildDigest(file, first.toLine, { fromByte: first.toByte });
+  assert.equal(reset.toLine, 1);
+  assert.equal(reset.text, "USER: second turn");
+});
+
+test("digest tail-only mode (needLineCount: false) matches full digest on large files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "peka-digest-tail-"));
+  const file = path.join(dir, "big.jsonl");
+  const lines = [];
+  for (let i = 0; i < 1200; i++) {
+    lines.push(JSON.stringify({ type: "user", message: { content: `turn ${i} ${"x".repeat(300)}` } }));
+  }
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+
+  const full = buildDigest(file, 0, { maxChars: 30000 });
+  const tail = buildDigest(file, 0, { maxChars: 30000, needLineCount: false });
+  assert.equal(tail.text, full.text);
+});

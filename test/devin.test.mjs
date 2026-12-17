@@ -511,3 +511,122 @@ test("peka CLI works end-to-end in Devin runtime (setup, learn/review without CL
   assert.equal(adopted.status, 0, adopted.stderr);
   assert.ok(fs.lstatSync(own).isSymbolicLink());
 });
+
+test("devin-sessions multi-chunk digest (>64 nodes), restart, indexed search, and UTF-8 Claude prefilter work accurately", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-devin-perf-"));
+  const dbPath = path.join(tmp, "sessions.db");
+  const db = openWritableDb(dbPath);
+  db.exec("CREATE INDEX idx_nodes_sess ON message_nodes(session_id, node_id)");
+  const insSess = db.prepare(
+    "INSERT INTO sessions (id, working_directory, created_at, last_activity_at, main_chain_id) VALUES (?, ?, ?, ?, ?)",
+  );
+  const insNode = db.prepare(
+    "INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  insSess.run("long-sess", "/work/alpha", T0.getTime(), T0.getTime(), 150);
+  for (let i = 1; i <= 150; i++) {
+    insNode.run("long-sess", i, i === 1 ? null : i - 1, JSON.stringify({ role: i % 2 ? "user" : "assistant", content: `turn ${i} payload` }), T0.getTime());
+  }
+  // Abandoned branch that contains the search keyword must still be excluded.
+  insNode.run("long-sess", 999, 50, JSON.stringify({ role: "user", content: "abandoned secret_kw" }), T0.getTime());
+  db.close();
+
+  const full = buildDevinDigest(dbPath, "long-sess", 0);
+  assert.equal(full.toLine, 150);
+  assert.match(full.text, /turn 1 payload/);
+  assert.match(full.text, /turn 150 payload/);
+  assert.ok(!full.text.includes("abandoned secret_kw"));
+
+  const restarted = buildDevinDigest(dbPath, "long-sess", 500);
+  assert.equal(restarted.toLine, 150);
+  assert.match(restarted.text, /turn 1 payload/);
+
+  const inc = buildDevinDigest(dbPath, "long-sess", 148);
+  assert.ok(!inc.text.includes("turn 148 payload"));
+  assert.match(inc.text, /turn 149 payload/);
+  assert.match(inc.text, /turn 150 payload/);
+
+  assert.deepEqual(searchDevinTranscripts(dbPath, ["secret_kw"]), []);
+  const hits = searchDevinTranscripts(dbPath, ["turn", "150"], { project: "alpha" });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].session, "long-sess");
+
+  // Verify Claude transcript search handles UTF-8 text and synthetic prefix terms ("USER:", "error") accurately.
+  const claude = path.join(tmp, "claude");
+  const proj = path.join(claude, "projects", "-work-utf8");
+  fs.mkdirSync(proj, { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, "u1.jsonl"),
+    [
+      JSON.stringify({ type: "user", message: { content: "Deploy café résumé staging" } }),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", is_error: true, content: "broken pipe" }] } }),
+    ].join("\n") + "\n",
+  );
+  const utf8Hits = searchTranscripts(claude, ["staging", "café"]);
+  assert.equal(utf8Hits.length, 1);
+  assert.match(utf8Hits[0].snippet, /café résumé/);
+
+  const prefixHits = searchTranscripts(claude, ["error", "broken"]);
+  assert.equal(prefixHits.length, 1);
+  assert.match(prefixHits[0].snippet, /\[tool error\] broken pipe/);
+});
+
+test("searchDevinTranscripts through the sqlite3 CLI finds the same hits as node:sqlite", (t) => {
+  const hasCli = spawnSync("sqlite3", ["-version"], { stdio: "ignore" }).status === 0;
+  const canDisable = process.allowedNodeEnvironmentFlags.has("--no-experimental-sqlite");
+  if (!hasCli || !canDisable) return t.skip("needs the sqlite3 CLI and a Node with node:sqlite to turn off");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-devin-cli-"));
+  const dbPath = path.join(tmp, "sessions.db");
+  const db = openWritableDb(dbPath);
+  db.exec("CREATE INDEX idx_nodes_sess ON message_nodes(session_id, node_id)");
+  db.close();
+  seedDevinDb(dbPath, [
+    {
+      id: "older",
+      cwd: "/work/alpha",
+      ts: T0.getTime() - 60000,
+      head: 2,
+      nodes: [
+        { id: 1, msg: { role: "user", content: "rollout canary first" } },
+        { id: 2, parent: 1, msg: { role: "assistant", content: "canary rollout done" } },
+      ],
+    },
+    {
+      id: "newer",
+      cwd: "/work/beta",
+      ts: T0.getTime(),
+      head: 3,
+      nodes: [
+        { id: 1, msg: { role: "user", content: "start" } },
+        { id: 2, parent: 1, msg: { role: "user", content: "abandoned canary rollout" } },
+        { id: 3, parent: 1, msg: { role: "user", content: "canary rollout again" } },
+      ],
+    },
+  ]);
+
+  const script = `
+    import { searchDevinTranscripts } from ${JSON.stringify(path.join(root, "scripts", "lib", "devin-sessions.mjs"))};
+    const db = ${JSON.stringify(dbPath)};
+    process.stdout.write(JSON.stringify([
+      searchDevinTranscripts(db, ["canary", "rollout"]),
+      searchDevinTranscripts(db, ["canary"], { project: "alpha" }),
+    ]));
+  `;
+  const r = spawnSync(process.execPath, ["--no-experimental-sqlite", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const [all, alpha] = JSON.parse(r.stdout);
+
+  assert.deepEqual(all, searchDevinTranscripts(dbPath, ["canary", "rollout"]));
+  assert.deepEqual(
+    all.map((h) => [h.session, h.snippet]),
+    [
+      ["newer", "USER: canary rollout again"],
+      ["older", "ASSISTANT: canary rollout done"],
+      ["older", "USER: rollout canary first"],
+    ],
+  );
+  assert.deepEqual(alpha, searchDevinTranscripts(dbPath, ["canary"], { project: "alpha" }));
+  assert.deepEqual(alpha.map((h) => h.session), ["older", "older"]);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

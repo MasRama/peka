@@ -13,9 +13,54 @@ export function normalizeProject(name) {
   return cleaned || null;
 }
 
+// Fast pure-FS git directory discovery (normal repos and worktrees), falling back to
+// `git rev-parse` only when GIT_DIR/GIT_WORK_TREE or an unusual layout is present.
+function gitPathsFromFs(cwd) {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return undefined;
+  let cur;
+  try {
+    cur = fs.realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  while (true) {
+    if (path.basename(cur) === ".git") return undefined;
+    const dotGit = path.join(cur, ".git");
+    const st = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isDirectory()) {
+        if (!fs.existsSync(path.join(dotGit, "HEAD"))) return undefined;
+        return { common: dotGit, root: cur, exclude: path.join(dotGit, "info", "exclude") };
+      }
+      if (st.isFile()) {
+        try {
+          const text = fs.readFileSync(dotGit, "utf8");
+          const m = text.match(/^gitdir:\s*(.+)$/m);
+          if (!m) return undefined;
+          const gitDir = fs.realpathSync(path.resolve(cur, m[1].trim()));
+          let common = gitDir;
+          const commondirFile = path.join(gitDir, "commondir");
+          if (fs.existsSync(commondirFile)) {
+            const rel = fs.readFileSync(commondirFile, "utf8").trim();
+            if (rel) common = fs.realpathSync(path.resolve(gitDir, rel));
+          }
+          return { common, root: cur, exclude: path.join(common, "info", "exclude") };
+        } catch {
+          return undefined;
+        }
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
 // One git call for the common dir (the main repository, also for worktrees), the checkout
 // root, and the exclude file every checkout of the repository shares.
 function gitPaths(cwd) {
+  const fast = gitPathsFromFs(cwd);
+  if (fast !== undefined) return fast;
   try {
     const out = execFileSync(
       "git",

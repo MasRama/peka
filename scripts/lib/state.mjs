@@ -10,9 +10,16 @@ export function readJson(file, fallback) {
 }
 
 export function writeJsonAtomic(file, data, mode = 0o644) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode });
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  try {
+    fs.writeFileSync(tmp, payload, { mode });
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, payload, { mode });
+  }
+  // writeFileSync applies the umask; chmod pins the intended mode as before.
   fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, file);
 }
@@ -112,12 +119,19 @@ export function recordLastSession(d, cwd, sessionId) {
     const file = path.join(d.state, "last-sessions.json");
     const raw = readJson(file, {});
     const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    map[path.resolve(cwd)] = { id: sessionId, at: Date.now() };
-    const trimmed = Object.fromEntries(
-      Object.entries(map)
-        .sort(([, a], [, b]) => (b?.at ?? 0) - (a?.at ?? 0))
-        .slice(0, MAX_LAST_SESSIONS),
-    );
+    const key = path.resolve(cwd);
+    const nowMs = Date.now();
+    const existing = map[key];
+    // Skip redundant atomic rewrites on every prompt when this cwd already points to this session.
+    if (existing?.id === sessionId && nowMs - (existing.at ?? 0) < 60000 && Object.keys(map).length <= MAX_LAST_SESSIONS) {
+      return;
+    }
+    map[key] = { id: sessionId, at: nowMs };
+    const entries = Object.entries(map);
+    const trimmed =
+      entries.length <= MAX_LAST_SESSIONS
+        ? map
+        : Object.fromEntries(entries.sort(([, a], [, b]) => (b?.at ?? 0) - (a?.at ?? 0)).slice(0, MAX_LAST_SESSIONS));
     writeJsonAtomic(file, trimmed);
   } catch {
     // Recording session metadata must never break a hook.
@@ -129,4 +143,31 @@ export function lastSessionFor(d, cwd) {
   const raw = readJson(path.join(d.state, "last-sessions.json"), {});
   const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return map[path.resolve(cwd)]?.id ?? null;
+}
+
+const MAX_DIGEST_OFFSETS = 50;
+
+export function loadDigestOffset(d, sessionId) {
+  if (typeof sessionId !== "string" || !sessionId) return null;
+  const raw = readJson(path.join(d.state, "digest-offsets.json"), {});
+  const entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw[safeId(sessionId)] : null;
+  return entry && typeof entry.line === "number" && typeof entry.byte === "number" ? entry : null;
+}
+
+export function saveDigestOffset(d, sessionId, line, byte) {
+  if (typeof sessionId !== "string" || !sessionId || typeof line !== "number" || typeof byte !== "number") return;
+  try {
+    const file = path.join(d.state, "digest-offsets.json");
+    const raw = readJson(file, {});
+    const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    map[safeId(sessionId)] = { line, byte, at: Date.now() };
+    const entries = Object.entries(map);
+    const trimmed =
+      entries.length <= MAX_DIGEST_OFFSETS
+        ? map
+        : Object.fromEntries(entries.sort(([, a], [, b]) => (b?.at ?? 0) - (a?.at ?? 0)).slice(0, MAX_DIGEST_OFFSETS));
+    writeJsonAtomic(file, trimmed);
+  } catch {
+    // Caching byte offsets must never break a hook.
+  }
 }

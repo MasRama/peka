@@ -10,27 +10,24 @@ export function resolveReal(p) {
   const abs = path.resolve(expandHome(p));
   const missing = [];
   let current = abs;
-  while (!fs.existsSync(current)) {
-    const parent = path.dirname(current);
-    if (parent === current) return abs;
-    missing.unshift(path.basename(current));
-    current = parent;
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      if (!missing.length) return real;
+      missing.reverse();
+      return path.join(real, ...missing);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return abs;
+      missing.push(path.basename(current));
+      current = parent;
+    }
   }
-  return path.join(fs.realpathSync(current), ...missing);
 }
 
 export function isInside(child, parent) {
   const rel = path.relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-// A write that reaches PEKA's store through a link (in ~/.claude/skills or a project's
-// .claude/skills): the real path, or null.
-function throughPekaLink(abs, d) {
-  const store = resolveReal(d.skills);
-  if (isInside(abs, d.skills) || isInside(abs, store)) return null;
-  const real = resolveReal(abs);
-  return isInside(real, store) ? real : null;
 }
 
 const PEKA_AGENTS = new Set(["peka:reviewer", "peka:curator", "peka:learner"]);
@@ -87,8 +84,7 @@ function currentLength(file) {
   }
 }
 
-function overBudget(toolName, toolInput, file, max, what) {
-  const text = resultingText(toolName, toolInput, file);
+function overBudget(text, file, max, what) {
   if (text === null || text.length <= max || text.length <= currentLength(file)) return null;
   return {
     decision: "deny",
@@ -111,37 +107,42 @@ export function classify(toolName, toolInput, d, claudeSkillsDir, agentType) {
   const isWrite = WRITE_TOOLS.has(toolName);
   if (!isWrite && !READ_TOOLS.has(toolName)) return { decision: null };
 
-  if (isWrite) {
-    const realTarget = throughPekaLink(path.resolve(expandHome(raw)), d);
-    if (realTarget) {
-      return {
-        decision: "deny",
-        reason: `This skill is managed by PEKA. Edit the real file instead: ${realTarget}`,
-      };
-    }
-  }
-
-  const real = resolveReal(raw);
-  const memory = resolveReal(d.memory);
-  const skills = resolveReal(d.skills);
+  const abs = path.resolve(expandHome(raw));
+  const real = resolveReal(abs);
 
   if (!isWrite) {
     return isInside(real, resolveReal(d.home)) ? { decision: "allow", kind: "read" } : { decision: null };
   }
-  if (real.endsWith(".md") && isInside(real, memory)) {
-    if (isGeneratedIndex(real, memory)) return { decision: "allow", kind: "memory" };
-    const denied = overBudget(toolName, toolInput, real, MEMORY_MAX_CHARS, "memory");
-    return denied ? { ...denied, kind: "memory" } : { decision: "allow", kind: "memory" };
+
+  const skills = resolveReal(d.skills);
+  // A write that reaches PEKA's store through a link (in ~/.claude/skills or a project's .claude/skills).
+  if (!isInside(abs, d.skills) && !isInside(abs, skills) && isInside(real, skills)) {
+    return {
+      decision: "deny",
+      reason: `This skill is managed by PEKA. Edit the real file instead: ${real}`,
+    };
   }
-  if (real.endsWith(".md") && isInside(real, skills)) {
-    const denied = overBudget(toolName, toolInput, real, SKILL_MAX_CHARS, "skill file");
-    if (denied) return { ...denied, kind: "skill" };
-    const text = PEKA_AGENTS.has(agentType) ? resultingText(toolName, toolInput, real) : null;
-    return { decision: text !== null && !isExecutableSkill(text) ? "allow" : null, kind: "skill" };
+
+  if (real.endsWith(".md")) {
+    const memory = resolveReal(d.memory);
+    if (isInside(real, memory)) {
+      if (isGeneratedIndex(real, memory)) return { decision: "allow", kind: "memory" };
+      const text = resultingText(toolName, toolInput, real);
+      const denied = overBudget(text, real, MEMORY_MAX_CHARS, "memory");
+      return denied ? { ...denied, kind: "memory" } : { decision: "allow", kind: "memory" };
+    }
+    if (isInside(real, skills)) {
+      const text = resultingText(toolName, toolInput, real);
+      const denied = overBudget(text, real, SKILL_MAX_CHARS, "skill file");
+      if (denied) return { ...denied, kind: "skill" };
+      const allowed = PEKA_AGENTS.has(agentType) && text !== null && !isExecutableSkill(text);
+      return { decision: allowed ? "allow" : null, kind: "skill" };
+    }
   }
-  const state = resolveReal(d.state);
-  if (path.dirname(real) === state && /^(curator|learner)-actions\.json$/.test(path.basename(real))) {
-    return { decision: ACTION_FILES.get(agentType) === path.basename(real) ? "allow" : null, kind: "state" };
+
+  const base = path.basename(real);
+  if (/^(curator|learner)-actions\.json$/.test(base) && path.dirname(real) === resolveReal(d.state)) {
+    return { decision: ACTION_FILES.get(agentType) === base ? "allow" : null, kind: "state" };
   }
   return { decision: null };
 }
