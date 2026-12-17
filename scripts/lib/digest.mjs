@@ -81,11 +81,13 @@ function keepTail(entries, maxChars) {
   return [OMITTED, ...kept].join("\n");
 }
 
-function parseTailFromBuffer(buf, startOffset, lastNl, maxChars, lastEntry) {
+// Walk complete lines backwards from `lastNl` down to `startOffset`, newest first, until the
+// entries collected exceed `maxChars`. Only those tail lines are decoded and parsed.
+function collectTail(buf, startOffset, lastNl, maxChars, lastEntry) {
   const revEntries = [];
   let totalLen = 0;
   let pendingLast = lastEntry;
-
+  let full = false;
   const pushEntry = (e) => {
     totalLen += e.length + (revEntries.length ? 1 : 0);
     revEntries.push(e);
@@ -96,32 +98,39 @@ function parseTailFromBuffer(buf, startOffset, lastNl, maxChars, lastEntry) {
     const prevNl = end > startOffset ? buf.lastIndexOf(10, end - 1) : startOffset - 1;
     const lineStart = prevNl < startOffset ? startOffset : prevNl + 1;
     if (lineStart < end) {
-      const line = buf.toString("utf8", lineStart, end);
       let record;
       try {
-        record = JSON.parse(line);
+        record = JSON.parse(buf.toString("utf8", lineStart, end));
       } catch {
         record = null;
       }
-      if (record) {
-        const recEntries = entriesFor(record);
-        if (recEntries.length) {
-          if (pendingLast !== null) {
-            if (recEntries[recEntries.length - 1] !== pendingLast) pushEntry(pendingLast);
-            pendingLast = null;
-          }
-          for (let i = recEntries.length - 1; i >= 0; i--) pushEntry(recEntries[i]);
-          if (totalLen > maxChars) break;
+      const recEntries = record ? entriesFor(record) : [];
+      if (recEntries.length) {
+        if (pendingLast !== null) {
+          if (recEntries[recEntries.length - 1] !== pendingLast) pushEntry(pendingLast);
+          pendingLast = null;
+        }
+        for (let i = recEntries.length - 1; i >= 0; i--) pushEntry(recEntries[i]);
+        if (totalLen > maxChars) {
+          full = true;
+          break;
         }
       }
     }
     if (prevNl < startOffset) break;
     end = prevNl;
   }
+  return { revEntries, pendingLast, full };
+}
 
-  if (pendingLast !== null) pushEntry(pendingLast);
+function finishTail({ revEntries, pendingLast }, maxChars) {
+  if (pendingLast !== null) revEntries.push(pendingLast);
   revEntries.reverse();
   return keepTail(revEntries, maxChars);
+}
+
+function parseTailFromBuffer(buf, startOffset, lastNl, maxChars, lastEntry) {
+  return finishTail(collectTail(buf, startOffset, lastNl, maxChars, lastEntry), maxChars);
 }
 
 // Try reading only the bytes appended after `fromByte` when the file still has a newline at `fromByte - 1`.
@@ -186,44 +195,8 @@ function readTailDigestOnly(transcriptPath, maxChars, lastEntry) {
         startOffset = firstNl === -1 ? view.length : firstNl + 1;
       }
       if (lastNl >= startOffset) {
-        const revEntries = [];
-        let totalLen = 0;
-        let pendingLast = lastEntry;
-        const pushEntry = (e) => {
-          totalLen += e.length + (revEntries.length ? 1 : 0);
-          revEntries.push(e);
-        };
-        let end = lastNl;
-        while (end >= startOffset) {
-          const prevNl = end > startOffset ? view.lastIndexOf(10, end - 1) : startOffset - 1;
-          const lineStart = prevNl < startOffset ? startOffset : prevNl + 1;
-          if (lineStart < end) {
-            let record;
-            try {
-              record = JSON.parse(view.toString("utf8", lineStart, end));
-            } catch {
-              record = null;
-            }
-            if (record) {
-              const recEntries = entriesFor(record);
-              if (recEntries.length) {
-                if (pendingLast !== null) {
-                  if (recEntries[recEntries.length - 1] !== pendingLast) pushEntry(pendingLast);
-                  pendingLast = null;
-                }
-                for (let i = recEntries.length - 1; i >= 0; i--) pushEntry(recEntries[i]);
-                if (totalLen > maxChars) break;
-              }
-            }
-          }
-          if (prevNl < startOffset) break;
-          end = prevNl;
-        }
-        if (totalLen > maxChars || offset === 0) {
-          if (pendingLast !== null) pushEntry(pendingLast);
-          revEntries.reverse();
-          return keepTail(revEntries, maxChars);
-        }
+        const tail = collectTail(view, startOffset, lastNl, maxChars, lastEntry);
+        if (tail.full || offset === 0) return finishTail(tail, maxChars);
       } else if (offset === 0) {
         return lastEntry ? keepTail([lastEntry], maxChars) : "";
       }
