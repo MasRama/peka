@@ -204,7 +204,7 @@ repo.
 | `/peka:skill <what>` | save a procedure as a reusable skill |
 | `/peka:audit` | find knowledge in the wrong place and fix it |
 | `/peka:audit adopt <skill>` | move a skill from `~/.claude/skills` into PEKA |
-| `/peka:search <terms>` | search your past sessions in all projects |
+| `/peka:search <terms>` | search your past sessions in all projects (faster with ripgrep `rg` on PATH) |
 | `/peka:review` | learn from the current session now |
 | `/peka:curate` | tidy memory and skills now |
 
