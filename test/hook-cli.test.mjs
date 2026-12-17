@@ -48,3 +48,52 @@ test("an internal error is logged, not raised", () => {
   assert.equal(r.stdout, "");
   assert.match(fs.readFileSync(path.join(home, "state", "peka.log"), "utf8"), /SessionStart/);
 });
+
+test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, UserPromptExpansion, and Stop accurately", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-fast-hook-"));
+  const home = path.join(tmp, "peka");
+  const claude = path.join(tmp, "claude");
+  const env = { ...process.env, PEKA_HOME: home, CLAUDE_CONFIG_DIR: claude };
+  fs.mkdirSync(path.join(home, "state"), { recursive: true });
+  fs.mkdirSync(path.join(home, "memory"), { recursive: true });
+  fs.mkdirSync(path.join(home, "skills", "deploy"), { recursive: true });
+  fs.writeFileSync(path.join(home, "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: d\n---\n");
+  fs.writeFileSync(path.join(home, "state", "setup.json"), "{}");
+
+  const call = (event, payload) =>
+    spawnSync(process.execPath, [hook, event], { input: JSON.stringify(payload), env, encoding: "utf8" });
+
+  // PreToolUse: non-PEKA read -> empty; PEKA memory write -> allow.
+  const preNon = call("PreToolUse", { session_id: "s1", tool_name: "Read", tool_input: { file_path: path.join(tmp, "other.js") } });
+  assert.equal(preNon.status, 0);
+  assert.equal(preNon.stdout, "");
+
+  const memFile = path.join(home, "memory", "note.md");
+  const preAllow = call("PreToolUse", { session_id: "s1", tool_name: "Write", tool_input: { file_path: memFile, content: "hi" } });
+  assert.equal(JSON.parse(preAllow.stdout).hookSpecificOutput.permissionDecision, "allow");
+
+  // PostToolUse: normal Bash increments toolsSinceSkill; PEKA memory write resets turnsSinceMemory & builds MEMORY.md.
+  call("SessionStart", { session_id: "s1", cwd: tmp });
+  call("UserPromptSubmit", { session_id: "s1", cwd: tmp });
+  call("PostToolUse", { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
+  let sess = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s1.json"), "utf8"));
+  assert.equal(sess.turnsSinceMemory, 1);
+  assert.equal(sess.toolsSinceSkill, 1);
+
+  fs.writeFileSync(memFile, "---\nname: note\ndescription: A note\n---\nBody\n");
+  call("PostToolUse", { session_id: "s1", tool_name: "Write", tool_input: { file_path: memFile } });
+  sess = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s1.json"), "utf8"));
+  assert.equal(sess.turnsSinceMemory, 0);
+  assert.match(fs.readFileSync(path.join(home, "memory", "MEMORY.md"), "utf8"), /A note/);
+
+  // UserPromptExpansion: non-PEKA command is no-op; PEKA skill records usage.
+  call("UserPromptExpansion", { session_id: "s1", command_name: "unknown-cmd" });
+  call("UserPromptExpansion", { session_id: "s1", command_name: "deploy" });
+  const usage = JSON.parse(fs.readFileSync(path.join(home, "state", "usage.json"), "utf8"));
+  assert.equal(usage.skills.deploy.uses, 1);
+
+  // Stop with stop_hook_active returns immediately.
+  const stop = call("Stop", { session_id: "s1", stop_hook_active: true });
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, "");
+});

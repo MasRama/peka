@@ -105,3 +105,20 @@ test("changesSince can limit by date", () => {
   assert.equal(changesSince(home, null, { since: new Date(Date.now() + 86400000) }).length, 0);
   assert.equal(changesSince(home, null, { since: new Date(Date.now() - 86400000) }).length, 1);
 });
+
+test("headCommit resolves unborn branches, packed refs, and detached HEAD without git", () => {
+  const home = store();
+  assert.equal(headCommit(home), null);
+
+  write(home, "memory/a.md");
+  const sha = commit(home, "one");
+  assert.match(sha, /^[0-9a-f]{40,}$/);
+
+  // Pack all loose refs into .git/packed-refs.
+  execFileSync("git", ["pack-refs", "--all"], { cwd: home });
+  assert.equal(headCommit(home), sha);
+
+  // Detach HEAD directly onto the commit SHA.
+  execFileSync("git", ["checkout", "-q", "--detach", sha], { cwd: home });
+  assert.equal(headCommit(home), sha);
+});

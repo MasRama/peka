@@ -16,6 +16,7 @@ import { loadConfig, loadFileConfig } from "./config.mjs";
 import {
   isSetUp,
   loadCurator,
+  loadDigestOffset,
   loadNotice,
   loadSession,
   loadUsage,
@@ -24,6 +25,7 @@ import {
   readJson,
   recordLastSession,
   saveCurator,
+  saveDigestOffset,
   saveNotice,
   saveSession,
   saveUsage,
@@ -34,8 +36,8 @@ import {
   applyLifecycle,
   archiveSkill,
   budgetProblems,
-  globalSkills,
   listSkills,
+  partitionSkills,
   recordUse,
   syncLinks,
   syncProjectLinks,
@@ -112,13 +114,24 @@ function sync(ctx, repo = null) {
     if (r.conflicts.length) log(ctx.d, `skill name conflicts in ${dir}: ${r.conflicts.join(", ")}`);
     changed ||= r.created.length > 0 || r.removed.length > 0;
   };
+  const partitioned = partitionSkills(ctx.d);
   if (ctx.runtime === "devin") {
-    apply(ctx.devinSkillsDir, syncLinks(ctx.d, ctx.devinSkillsDir, globalSkills(ctx.d)));
-    if (repo) apply(path.join(repo.root, ".devin", "skills"), syncProjectLinks(ctx.d, repo, { dirName: ".devin" }));
+    apply(ctx.devinSkillsDir, syncLinks(ctx.d, ctx.devinSkillsDir, partitioned.global));
+    if (repo) {
+      apply(
+        path.join(repo.root, ".devin", "skills"),
+        syncProjectLinks(ctx.d, repo, { dirName: ".devin", skills: partitioned.forProject(repo.project) }),
+      );
+    }
     return changed;
   }
-  apply(ctx.claudeSkillsDir, syncLinks(ctx.d, ctx.claudeSkillsDir, globalSkills(ctx.d)));
-  if (repo) apply(path.join(repo.root, ".claude", "skills"), syncProjectLinks(ctx.d, repo));
+  apply(ctx.claudeSkillsDir, syncLinks(ctx.d, ctx.claudeSkillsDir, partitioned.global));
+  if (repo) {
+    apply(
+      path.join(repo.root, ".claude", "skills"),
+      syncProjectLinks(ctx.d, repo, { skills: partitioned.forProject(repo.project) }),
+    );
+  }
   return changed;
 }
 
@@ -141,10 +154,10 @@ function sessionProject(ctx, input, s) {
 function weeklyNotice(ctx) {
   if (ctx.cfg.learningNotice !== "weekly") return null;
   const n = loadNotice(ctx.d);
+  if (n.lastNoticeAt && since(ctx.now, n.lastNoticeAt) < 7 * DAY) return null;
   const head = headCommit(ctx.d.home);
   const reseed = () => saveNotice(ctx.d, { lastNoticeAt: ctx.now.toISOString(), lastNoticeCommit: head });
   if (!n.lastNoticeAt) return reseed(), null;
-  if (since(ctx.now, n.lastNoticeAt) < 7 * DAY) return null;
   if (n.lastNoticeCommit && !commitExists(ctx.d.home, n.lastNoticeCommit)) return reseed(), null;
   const commits = n.lastNoticeCommit
     ? changesSince(ctx.d.home, n.lastNoticeCommit)
@@ -181,14 +194,20 @@ function sessionStart(input, ctx) {
       commit(ctx, `peka: archive unused skills (${r.archived.join(", ")})`);
     }
   }
-  buildIndex(ctx.d);
+  const { memories, indexText } = buildIndex(ctx.d);
   if (ctx.runtime === "devin") {
-    const brief = sessionBrief(ctx.d, project, { runtime: "devin", includeMemory: true, cliPath: ctx.cliPath });
+    const brief = sessionBrief(ctx.d, project, {
+      runtime: "devin",
+      includeMemory: true,
+      cliPath: ctx.cliPath,
+      memories,
+      indexText,
+    });
     sync(ctx, repo);
     const notice = weeklyNotice(ctx);
     return context("SessionStart", notice ? `${brief}\n\n${notice}` : brief);
   }
-  const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project) };
+  const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
   const notice = weeklyNotice(ctx);
   return notice ? { systemMessage: notice, hookSpecificOutput: out } : { hookSpecificOutput: out };
@@ -200,8 +219,11 @@ function postCompaction(input, ctx, event = "PostCompact") {
     typeof input.session_id === "string"
       ? sessionProject(ctx, input, loadSession(ctx.d, input.session_id))
       : projectOf(inputCwd(input, ctx), { home: ctx.userHome });
-  buildIndex(ctx.d);
-  return context(event, sessionBrief(ctx.d, project, { runtime: "devin", includeMemory: true, cliPath: ctx.cliPath }));
+  const { memories, indexText } = buildIndex(ctx.d);
+  return context(
+    event,
+    sessionBrief(ctx.d, project, { runtime: "devin", includeMemory: true, cliPath: ctx.cliPath, memories, indexText }),
+  );
 }
 
 function userPromptSubmit(input, ctx) {
@@ -302,8 +324,17 @@ function skillNameFromRead(input, ctx) {
   return parts.length === 2 ? parts[0] : null;
 }
 
+function hasPekaSkill(d, name) {
+  if (!plainName(name)) return false;
+  const dir = path.join(d.skills, name);
+  return (
+    Boolean(fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) &&
+    fs.existsSync(path.join(dir, "SKILL.md"))
+  );
+}
+
 function recordSkillUse(ctx, name) {
-  if (typeof name !== "string" || !listSkills(ctx.d).includes(name)) return;
+  if (!hasPekaSkill(ctx.d, name)) return;
   const usage = loadUsage(ctx.d);
   recordUse(usage, name, ctx.now.toISOString());
   saveUsage(ctx.d, usage);
@@ -391,8 +422,13 @@ function reviewPrompt(input, ctx, s) {
   if (!memoryDue && !skillDue) return null;
 
   const hasTranscript = typeof input.transcript_path === "string" && input.transcript_path.trim() !== "";
+  const savedOff = hasTranscript ? loadDigestOffset(ctx.d, input.session_id) : null;
+  const fromByte = savedOff && savedOff.line === s.lastDigestLine ? savedOff.byte : 0;
   const digest = hasTranscript
-    ? buildDigest(expandHome(input.transcript_path), s.lastDigestLine, { lastAssistantMessage: input.last_assistant_message })
+    ? buildDigest(expandHome(input.transcript_path), s.lastDigestLine, {
+        lastAssistantMessage: input.last_assistant_message,
+        fromByte,
+      })
     : ctx.runtime === "devin"
       ? buildDevinDigest(ctx.devinDbPath, input.session_id, s.lastDigestLine, { lastAssistantMessage: input.last_assistant_message })
       : { text: "", toLine: s.lastDigestLine };
@@ -405,6 +441,7 @@ function reviewPrompt(input, ctx, s) {
   if (skillDue) s.toolsSinceSkill = 0;
   s.lastDigestLine = digest.toLine;
   saveSession(ctx.d, input.session_id, s);
+  if (hasTranscript && digest.toByte !== undefined) saveDigestOffset(ctx.d, input.session_id, digest.toLine, digest.toByte);
 
   const focus = memoryDue && skillDue ? "memory and skills" : memoryDue ? "memory" : "skills";
   const project = s.project !== undefined ? s.project : projectOf(cwd, { home: ctx.userHome });

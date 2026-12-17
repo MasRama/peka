@@ -8,11 +8,13 @@ import {
   isSetUp,
   lastSessionFor,
   loadCurator,
+  loadDigestOffset,
   loadProjects,
   loadSession,
   loadUsage,
   readJson,
   saveCurator,
+  saveDigestOffset,
   saveSession,
   saveUsage,
   writeJsonAtomic,
@@ -23,10 +25,11 @@ import {
   budgetProblems,
   globalSkills,
   listingSummary,
+  memoryIndexChars,
   oversizedItems,
   listSkills,
+  readStoreItems,
   skillAge,
-  skillProjects,
   syncLinks,
   untaggedCandidates,
   writeCuratorReport,
@@ -35,7 +38,7 @@ import { buildDigest, writeDigest } from "./lib/digest.mjs";
 import { buildDevinDigest, findLatestDevinSession, hasDevinSession } from "./lib/devin-sessions.mjs";
 import { searchTranscripts } from "./lib/search.mjs";
 import { curatorInstruction, learnerInstruction, reviewerInstruction } from "./lib/prompts.mjs";
-import { projectsOf, readFrontmatter } from "./lib/frontmatter.mjs";
+import { readFrontmatter } from "./lib/frontmatter.mjs";
 import { buildIndex } from "./lib/memory-index.mjs";
 import { projectOf } from "./lib/project.mjs";
 import { changesSince } from "./lib/changes.mjs";
@@ -191,14 +194,6 @@ function frontmatterOf(file) {
   }
 }
 
-function memoryFiles() {
-  try {
-    return fs.readdirSync(d.memory).filter((f) => f.endsWith(".md") && f !== "MEMORY.md").sort();
-  } catch {
-    return [];
-  }
-}
-
 function unmanagedSkills() {
   const targetSkills = skillsDir();
   let entries = [];
@@ -213,12 +208,8 @@ function unmanagedSkills() {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function bodyOf(file) {
-  try {
-    return fs.readFileSync(file, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  } catch {
-    return "";
-  }
+function stripFrontmatter(raw) {
+  return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
 function shape(body) {
@@ -234,21 +225,20 @@ function shape(body) {
 function skillGroups(skills, usage, conflicts) {
   const projects = loadProjects(d);
   const groups = new Map([["Global", []]]);
-  for (const name of skills) {
-    const key = skillProjects(d, name)[0] ?? "Global";
+  for (const k of skills) {
+    const key = k.tags[0] ?? "Global";
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(name);
+    groups.get(key).push(k);
   }
   const ordered = [...groups].filter(([, list]) => list.length).sort(([a], [b]) => (a === "Global" ? -1 : b === "Global" ? 1 : a.localeCompare(b)));
   return ordered.flatMap(([heading, list]) => [
     heading === "Global" ? "  Global (every session):" : `  ${heading} (only in that project):`,
-    ...list.map((name) => {
-      const fm = frontmatterOf(path.join(d.skills, name, "SKILL.md"));
-      const u = usage.skills[name] ?? {};
-      const age = heading !== "Global" && (u.created || u.lastUsed) ? `${Math.floor(skillAge(d, name, u, now, projects))} active days since last use` : null;
-      const flags = [u.state ?? "active", u.pinned ? "pinned" : null, conflicts.includes(name) ? "name conflict" : null, age];
+    ...list.map((k) => {
+      const u = usage.skills[k.name] ?? {};
+      const age = heading !== "Global" && (u.created || u.lastUsed) ? `${Math.floor(skillAge(d, k.name, u, now, projects, k.tags))} active days since last use` : null;
+      const flags = [u.state ?? "active", u.pinned ? "pinned" : null, conflicts.has(k.name) ? "name conflict" : null, age];
       return [
-        `  - ${name} — ${fm.description || "(no description)"}`,
+        `  - ${k.name} — ${k.fm.description || "(no description)"}`,
         `    ${u.uses ?? 0} uses, last ${(u.lastUsed ?? "never").slice(0, 10)}, ${flags.filter(Boolean).join(", ")}`,
       ].join("\n");
     }),
@@ -259,37 +249,49 @@ function status() {
   if (!isSetUp(d)) return out("PEKA is not set up yet. Run /peka:setup.");
   const usage = loadUsage(d);
   const curator = loadCurator(d);
-  const memories = memoryFiles();
-  const skills = listSkills(d);
+  const items = readStoreItems(d);
+  const { memories, skills } = items;
   const targetSkills = skillsDir();
-  const conflicts = skills.filter((name) => {
-    const link = path.join(targetSkills, name);
+  const conflictList = [];
+  for (const k of skills) {
+    const link = path.join(targetSkills, k.name);
     const st = fs.lstatSync(link, { throwIfNoEntry: false });
-    return st && !(st.isSymbolicLink() && path.resolve(targetSkills, fs.readlinkSync(link)) === path.join(d.skills, name));
-  });
+    if (st && !(st.isSymbolicLink() && path.resolve(targetSkills, fs.readlinkSync(link)) === path.join(d.skills, k.name))) {
+      conflictList.push(k.name);
+    }
+  }
+  const conflicts = new Set(conflictList);
+  let globalCount = 0;
+  let globalChars = 0;
+  for (const k of skills) {
+    if (!k.tags.length) {
+      globalCount++;
+      globalChars += k.listingChars;
+    }
+  }
+  const summaryStats = { listing: { count: globalCount, chars: globalChars }, indexChars: memoryIndexChars(d) };
   out(
     `PEKA home: ${d.home}`,
     "",
     `Memories: ${memories.length} (${d.memory})`,
-    ...memories.map((file) => {
-      const fm = frontmatterOf(path.join(d.memory, file));
-      const tags = projectsOf(fm);
-      return `  - ${file.slice(0, -3)} [${fm.type || "?"}]${tags.length ? ` (${tags.join(", ")})` : ""} — ${fm.description || "(no description)"}`;
+    ...memories.map((m) => {
+      const tags = m.projects;
+      return `  - ${m.file.slice(0, -3)} [${m.fm.type || "?"}]${tags.length ? ` (${tags.join(", ")})` : ""} — ${m.fm.description || "(no description)"}`;
     }),
     "",
     `Skills: ${skills.length} (${d.skills})`,
-    ...listingSummary(d),
+    ...listingSummary(d, summaryStats),
     ...skillGroups(skills, usage, conflicts),
     "",
     `Curator: last run ${curator.lastRunAt ?? "never"}`,
     `Review every ${cfg.memoryInterval} turns (memory) / ${cfg.skillInterval} tool calls (skills); reviewer ${cfg.reviewerModel}, curator ${cfg.curatorModel}, auto-commit ${cfg.autoCommit ? "on" : "off"}`,
     "Open one in full with /peka:status show <name>.",
   );
-  const oversized = oversizedItems(d);
+  const oversized = oversizedItems(d, items);
   if (oversized.length) {
     out(`Over the size budget (the curator rewrites these shorter): ${oversized.length}`, ...oversized.map((i) => `  - ${i}`));
   }
-  if (conflicts.length) out(`Name conflicts (a skill of yours already uses the name, PEKA left it alone): ${conflicts.join(", ")}`);
+  if (conflictList.length) out(`Name conflicts (a skill of yours already uses the name, PEKA left it alone): ${conflictList.join(", ")}`);
   const outside = unmanagedSkills().length;
   if (outside) out(`Skills outside PEKA: ${outside} (see /peka:audit)`);
 }
@@ -300,16 +302,19 @@ function audit() {
   buildIndex(d);
   const sections = [];
   const add = (title, items) => items.length && sections.push([title, ...items.map((i) => `  - ${i}`)].join("\n"));
-  const memories = memoryFiles().map((file) => ({
-    file,
-    name: file.slice(0, -3),
-    fm: frontmatterOf(path.join(d.memory, file)),
-    body: bodyOf(path.join(d.memory, file)),
+  const items = readStoreItems(d);
+  const memories = items.memories.map((m) => ({
+    file: m.file,
+    name: m.file.slice(0, -3),
+    fm: m.fm,
+    body: stripFrontmatter(m.raw),
   }));
-  const skills = listSkills(d).map((name) => {
-    const file = path.join(d.skills, name, "SKILL.md");
-    return { name, fm: frontmatterOf(file), body: bodyOf(file), raw: fs.readFileSync(file, "utf8") };
-  });
+  const skills = items.skills.map((k) => ({
+    name: k.name,
+    fm: k.fm,
+    body: stripFrontmatter(k.raw),
+    raw: k.raw,
+  }));
 
   add(
     "Memories that read like procedures (maybe better as skills):",
@@ -335,7 +340,7 @@ function audit() {
     unmanagedSkills().map((k) => `${k.name} — ${k.description || "(no description)"}`),
   );
 
-  add("Memories and skills that mention a known project but have no project tag:", untaggedCandidates(d));
+  add("Memories and skills that mention a known project but have no project tag:", untaggedCandidates(d, items));
   add(
     "Files with missing frontmatter fields (memories need name, description, type; skills need name, description):",
     [
@@ -498,8 +503,10 @@ function review(args) {
   const transcript = findTranscript(id);
   let digest;
   if (transcript) {
-    digest = buildDigest(transcript, s.lastDigestLine);
-    if (!digest.text) digest = buildDigest(transcript, 0);
+    const savedOff = loadDigestOffset(d, id);
+    const fromByte = savedOff && savedOff.line === s.lastDigestLine ? savedOff.byte : 0;
+    digest = buildDigest(transcript, s.lastDigestLine, { fromByte });
+    if (!digest.text) digest = buildDigest(transcript, 0, { fromByte: 0 });
   } else if (hasDevinSession(devinDb, id)) {
     digest = buildDevinDigest(devinDb, id, s.lastDigestLine);
     if (!digest.text) digest = buildDevinDigest(devinDb, id, 0);
@@ -509,6 +516,7 @@ function review(args) {
   if (!digest.text) throw new Error("This session has nothing to review yet.");
   const file = writeDigest(d, { sessionId: id, cwd: process.cwd(), text: digest.text, now });
   saveSession(d, id, { ...s, turnsSinceMemory: 0, toolsSinceSkill: 0, lastDigestLine: digest.toLine });
+  if (transcript && digest.toByte !== undefined) saveDigestOffset(d, id, digest.toLine, digest.toByte);
   const project = s.project !== undefined ? s.project : projectOf(process.cwd());
   out(reviewerInstruction({ digest: file, focus: "memory and skills", d, model: cfg.reviewerModel, project, runtime }));
 }

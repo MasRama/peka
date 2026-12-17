@@ -62,8 +62,9 @@ export function entriesFor(record) {
 }
 
 function keepTail(entries, maxChars) {
-  const full = entries.join("\n");
-  if (full.length <= maxChars) return full;
+  let fullLen = 0;
+  for (let i = 0; i < entries.length; i++) fullLen += entries[i].length + (i > 0 ? 1 : 0);
+  if (fullLen <= maxChars) return entries.join("\n");
   const budget = maxChars - OMITTED.length - 1;
   const kept = [];
   let size = 0;
@@ -73,40 +74,135 @@ function keepTail(entries, maxChars) {
       if (!kept.length) kept.push(entries[i].slice(-Math.max(budget, 0)));
       break;
     }
-    kept.unshift(entries[i]);
+    kept.push(entries[i]);
     size += cost;
   }
+  kept.reverse();
   return [OMITTED, ...kept].join("\n");
 }
 
-export function buildDigest(transcriptPath, fromLine, { maxChars = 60000, lastAssistantMessage } = {}) {
-  let raw;
-  try {
-    raw = fs.readFileSync(transcriptPath, "utf8");
-  } catch {
-    return { text: "", toLine: fromLine };
-  }
-  // The last element is either "" or a line still being written; never read it.
-  const lines = raw.split("\n").slice(0, -1);
-  const start = fromLine > lines.length ? 0 : Math.max(0, fromLine);
+function parseTailFromBuffer(buf, startOffset, lastNl, maxChars, lastEntry) {
+  const revEntries = [];
+  let totalLen = 0;
+  let pendingLast = lastEntry;
 
-  const entries = [];
-  for (const line of lines.slice(start)) {
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
+  const pushEntry = (e) => {
+    totalLen += e.length + (revEntries.length ? 1 : 0);
+    revEntries.push(e);
+  };
+
+  let end = lastNl;
+  while (end >= startOffset) {
+    const prevNl = end > startOffset ? buf.lastIndexOf(10, end - 1) : startOffset - 1;
+    const lineStart = prevNl < startOffset ? startOffset : prevNl + 1;
+    if (lineStart < end) {
+      const line = buf.toString("utf8", lineStart, end);
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        record = null;
+      }
+      if (record) {
+        const recEntries = entriesFor(record);
+        if (recEntries.length) {
+          if (pendingLast !== null) {
+            if (recEntries[recEntries.length - 1] !== pendingLast) pushEntry(pendingLast);
+            pendingLast = null;
+          }
+          for (let i = recEntries.length - 1; i >= 0; i--) pushEntry(recEntries[i]);
+          if (totalLen > maxChars) break;
+        }
+      }
     }
-    entries.push(...entriesFor(record));
+    if (prevNl < startOffset) break;
+    end = prevNl;
   }
 
-  const last = clean(lastAssistantMessage);
-  if (last) {
-    const entry = `ASSISTANT: ${clip(last, 2000)}`;
-    if (entries.at(-1) !== entry) entries.push(entry);
+  if (pendingLast !== null) pushEntry(pendingLast);
+  revEntries.reverse();
+  return keepTail(revEntries, maxChars);
+}
+
+// Try reading only the bytes appended after `fromByte` when the file still has a newline at `fromByte - 1`.
+function readIncrementalChunk(transcriptPath, fromByte) {
+  let fd;
+  try {
+    fd = fs.openSync(transcriptPath, "r");
+    const size = fs.fstatSync(fd).size;
+    if (size < fromByte) return null;
+    const prev = Buffer.allocUnsafe(1);
+    if (fs.readSync(fd, prev, 0, 1, fromByte - 1) !== 1 || prev[0] !== 10) return null;
+    const len = size - fromByte;
+    if (len === 0) return Buffer.alloc(0);
+    const buf = Buffer.allocUnsafe(len);
+    let offset = 0;
+    while (offset < len) {
+      const n = fs.readSync(fd, buf, offset, len - offset, fromByte + offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return offset === len ? buf : buf.subarray(0, offset);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
-  return { text: keepTail(entries, maxChars), toLine: lines.length };
+}
+
+export function buildDigest(transcriptPath, fromLine, { maxChars = 60000, lastAssistantMessage, fromByte } = {}) {
+  const last = clean(lastAssistantMessage);
+  const lastEntry = last ? `ASSISTANT: ${clip(last, 2000)}` : null;
+
+  // Fast incremental path: only read bytes appended since the previous digest.
+  if (typeof fromByte === "number" && fromByte > 0 && fromLine > 0) {
+    const chunk = readIncrementalChunk(transcriptPath, fromByte);
+    if (chunk !== null) {
+      let addedLines = 0;
+      let lastNl = -1;
+      for (let idx = chunk.indexOf(10); idx !== -1; idx = chunk.indexOf(10, idx + 1)) {
+        addedLines++;
+        lastNl = idx;
+      }
+      const text = lastNl >= 0 ? parseTailFromBuffer(chunk, 0, lastNl, maxChars, lastEntry) : lastEntry ? keepTail([lastEntry], maxChars) : "";
+      return { text, toLine: fromLine + addedLines, toByte: fromByte + (lastNl >= 0 ? lastNl + 1 : 0) };
+    }
+  }
+
+  let buf;
+  try {
+    buf = fs.readFileSync(transcriptPath);
+  } catch {
+    return fromByte !== undefined ? { text: "", toLine: fromLine, toByte: 0 } : { text: "", toLine: fromLine };
+  }
+
+  // Count complete lines (ignoring a partially written trailing line) and find the start offset.
+  let totalLines = 0;
+  let lastNl = -1;
+  let startOffset = 0;
+  const targetStart = fromLine > 0 ? fromLine : 0;
+  for (let idx = buf.indexOf(10); idx !== -1; idx = buf.indexOf(10, idx + 1)) {
+    totalLines++;
+    if (totalLines === targetStart) startOffset = idx + 1;
+    lastNl = idx;
+  }
+  if (targetStart > totalLines) startOffset = 0;
+
+  const text =
+    lastNl >= 0 && startOffset <= lastNl
+      ? parseTailFromBuffer(buf, startOffset, lastNl, maxChars, lastEntry)
+      : lastEntry
+        ? keepTail([lastEntry], maxChars)
+        : "";
+  const result = { text, toLine: totalLines };
+  if (fromByte !== undefined) result.toByte = lastNl >= 0 ? lastNl + 1 : 0;
+  return result;
 }
 
 export function writeDigest(d, { sessionId, cwd, text, now }) {
