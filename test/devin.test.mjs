@@ -570,3 +570,63 @@ test("devin-sessions multi-chunk digest (>64 nodes), restart, indexed search, an
   assert.equal(prefixHits.length, 1);
   assert.match(prefixHits[0].snippet, /\[tool error\] broken pipe/);
 });
+
+test("searchDevinTranscripts through the sqlite3 CLI finds the same hits as node:sqlite", (t) => {
+  const hasCli = spawnSync("sqlite3", ["-version"], { stdio: "ignore" }).status === 0;
+  const canDisable = process.allowedNodeEnvironmentFlags.has("--no-experimental-sqlite");
+  if (!hasCli || !canDisable) return t.skip("needs the sqlite3 CLI and a Node with node:sqlite to turn off");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-devin-cli-"));
+  const dbPath = path.join(tmp, "sessions.db");
+  const db = openWritableDb(dbPath);
+  db.exec("CREATE INDEX idx_nodes_sess ON message_nodes(session_id, node_id)");
+  db.close();
+  seedDevinDb(dbPath, [
+    {
+      id: "older",
+      cwd: "/work/alpha",
+      ts: T0.getTime() - 60000,
+      head: 2,
+      nodes: [
+        { id: 1, msg: { role: "user", content: "rollout canary first" } },
+        { id: 2, parent: 1, msg: { role: "assistant", content: "canary rollout done" } },
+      ],
+    },
+    {
+      id: "newer",
+      cwd: "/work/beta",
+      ts: T0.getTime(),
+      head: 3,
+      nodes: [
+        { id: 1, msg: { role: "user", content: "start" } },
+        { id: 2, parent: 1, msg: { role: "user", content: "abandoned canary rollout" } },
+        { id: 3, parent: 1, msg: { role: "user", content: "canary rollout again" } },
+      ],
+    },
+  ]);
+
+  const script = `
+    import { searchDevinTranscripts } from ${JSON.stringify(path.join(root, "scripts", "lib", "devin-sessions.mjs"))};
+    const db = ${JSON.stringify(dbPath)};
+    process.stdout.write(JSON.stringify([
+      searchDevinTranscripts(db, ["canary", "rollout"]),
+      searchDevinTranscripts(db, ["canary"], { project: "alpha" }),
+    ]));
+  `;
+  const r = spawnSync(process.execPath, ["--no-experimental-sqlite", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const [all, alpha] = JSON.parse(r.stdout);
+
+  assert.deepEqual(all, searchDevinTranscripts(dbPath, ["canary", "rollout"]));
+  assert.deepEqual(
+    all.map((h) => [h.session, h.snippet]),
+    [
+      ["newer", "USER: canary rollout again"],
+      ["older", "ASSISTANT: canary rollout done"],
+      ["older", "USER: rollout canary first"],
+    ],
+  );
+  assert.deepEqual(alpha, searchDevinTranscripts(dbPath, ["canary"], { project: "alpha" }));
+  assert.deepEqual(alpha.map((h) => h.session), ["older", "older"]);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

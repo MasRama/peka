@@ -60,6 +60,7 @@ function withDb(dbPath, fn, fallback = []) {
       }
     }
   }
+  // Without node:sqlite every query is a separate sqlite3 process, so callers prefer fewer, larger queries.
   const query = (sql, params = []) => {
     let idx = 0;
     const inlined = sql.replace(/\?/g, () => sqlLiteral(params[idx++]));
@@ -74,6 +75,7 @@ function withDb(dbPath, fn, fallback = []) {
       return [];
     }
   };
+  query.spawnsProcess = true;
   return fn(query);
 }
 
@@ -420,7 +422,9 @@ export function searchDevinTranscripts(dbPath, terms, { project, limit = 10, min
 
       // When message_nodes is indexed on session_id, scan sessions newest-first and stop as soon
       // as `limit` hits are collected or sessions become older than `minWhen`.
-      if (hasSessionIndex(query)) {
+      // Per-session queries are only cheap in-process; with the sqlite3 CLI they would spawn one
+      // process per session, so that path takes the single-pass join below.
+      if (!query.spawnsProcess && hasSessionIndex(query)) {
         const sessWhere = [];
         const sessParams = [];
         if (filter) {
