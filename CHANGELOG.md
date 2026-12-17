@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+- Hooks start faster. Ordinary tool calls (`PreToolUse`, `PostToolUse`) and normal prompts
+  load only the module they need instead of PEKA's whole library, and no longer spawn `git`
+  to find the project or the store's head commit.
+- Checkpoint digests read only what was appended to the transcript since the last one,
+  and `/peka:learn` reads only the tail of the transcript, so long sessions stay fast.
+- `/peka:search` skips transcripts and lines that cannot match before parsing them, uses
+  ripgrep to narrow the files when `rg` is on PATH, and filters Devin sessions in SQL.
+- `/peka:status`, `/peka:audit` and the curator report read each memory and skill once.
+- Every `peka` command loads only the modules it uses.
+
 ## 0.2.0
 
 - Full dual-runtime support for Devin CLI alongside Claude Code, sharing one `~/.peka`

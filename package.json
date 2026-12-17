@@ -1,6 +1,6 @@
 {
   "name": "peka",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Your coding agent learns from experience. Global memory and background learning for Claude Code and Devin CLI.",
   "type": "module",
