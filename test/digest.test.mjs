@@ -97,3 +97,17 @@ test("digest incremental fromByte reads only appended lines and falls back on fi
   assert.equal(reset.toLine, 1);
   assert.equal(reset.text, "USER: second turn");
 });
+
+test("digest tail-only mode (needLineCount: false) matches full digest on large files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "peka-digest-tail-"));
+  const file = path.join(dir, "big.jsonl");
+  const lines = [];
+  for (let i = 0; i < 1200; i++) {
+    lines.push(JSON.stringify({ type: "user", message: { content: `turn ${i} ${"x".repeat(300)}` } }));
+  }
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+
+  const full = buildDigest(file, 0, { maxChars: 30000 });
+  const tail = buildDigest(file, 0, { maxChars: 30000, needLineCount: false });
+  assert.equal(tail.text, full.text);
+});

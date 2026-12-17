@@ -369,7 +369,7 @@ function likeExpr(col, needle) {
   return ASCII_ONLY.test(needle) ? `${col} LIKE ? ESCAPE '\\'` : `lower(${col}) LIKE ? ESCAPE '\\'`;
 }
 
-export function searchDevinTranscripts(dbPath, terms, { project, limit = 10 } = {}) {
+export function searchDevinTranscripts(dbPath, terms, { project, limit = 10, minWhen = null } = {}) {
   const needles = terms.map((t) => String(t).toLowerCase()).filter(Boolean);
   if (!needles.length || limit < 1 || !dbPath || !fs.existsSync(dbPath)) return [];
   const escapeLike = (s) => `%${s.replace(/[\\%_]/g, "\\$&")}%`;
@@ -385,12 +385,15 @@ export function searchDevinTranscripts(dbPath, terms, { project, limit = 10 } = 
 
       const processNode = (session, row, projLabel) => {
         if (session.main_chain_id !== null && session.main_chain_id !== undefined) {
-          let chainSet = mainChainSets.get(session.id);
-          if (!chainSet) {
-            chainSet = new Set(mainChainNodeIds(query, session.id, session.main_chain_id));
-            mainChainSets.set(session.id, chainSet);
+          const nid = Number(row.node_id) || 0;
+          if (nid !== (Number(session.main_chain_id) || 0)) {
+            let chainSet = mainChainSets.get(session.id);
+            if (!chainSet) {
+              chainSet = new Set(mainChainNodeIds(query, session.id, session.main_chain_id));
+              mainChainSets.set(session.id, chainSet);
+            }
+            if (!chainSet.has(nid)) return false;
           }
-          if (!chainSet.has(Number(row.node_id) || 0)) return false;
         }
         let msg;
         try {
@@ -416,7 +419,7 @@ export function searchDevinTranscripts(dbPath, terms, { project, limit = 10 } = 
       };
 
       // When message_nodes is indexed on session_id, scan sessions newest-first and stop as soon
-      // as `limit` hits are collected instead of scanning every historical session.
+      // as `limit` hits are collected or sessions become older than `minWhen`.
       if (hasSessionIndex(query)) {
         const sessWhere = [];
         const sessParams = [];
@@ -434,6 +437,7 @@ export function searchDevinTranscripts(dbPath, terms, { project, limit = 10 } = 
         );
         const nodeSql = `SELECT node_id, chat_message FROM message_nodes m WHERE m.session_id = ? AND ${likeClauses.join(" AND ")} ORDER BY m.node_id DESC`;
         for (const s of sessions) {
+          if (minWhen && isoFromTimestamp(s.last_activity_at) < minWhen) break;
           const dir = String(s.working_directory ?? "");
           const projLabel = path.basename(dir) || dir || "devin";
           if (filter && !dir.toLowerCase().includes(filter) && !projLabel.toLowerCase().includes(filter)) continue;
@@ -464,6 +468,7 @@ export function searchDevinTranscripts(dbPath, terms, { project, limit = 10 } = 
         params,
       );
       for (const row of rows) {
+        if (minWhen && isoFromTimestamp(row.last_activity_at) < minWhen) break;
         const dir = String(row.working_directory ?? "");
         const projLabel = path.basename(dir) || dir || "devin";
         if (filter && !dir.toLowerCase().includes(filter) && !projLabel.toLowerCase().includes(filter)) continue;

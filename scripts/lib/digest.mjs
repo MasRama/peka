@@ -156,9 +156,106 @@ function readIncrementalChunk(transcriptPath, fromByte) {
   }
 }
 
-export function buildDigest(transcriptPath, fromLine, { maxChars = 60000, lastAssistantMessage, fromByte } = {}) {
+const TAIL_CHUNK_START = 256 * 1024;
+
+// When the caller only needs the tail (`fromLine <= 0` and `needLineCount === false`, e.g. `peka learn`),
+// read exponentially growing chunks from EOF so a 50 MB transcript only touches ~256 KB.
+function readTailDigestOnly(transcriptPath, maxChars, lastEntry) {
+  let fd;
+  try {
+    fd = fs.openSync(transcriptPath, "r");
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return lastEntry ? keepTail([lastEntry], maxChars) : "";
+
+    let windowSize = Math.min(size, TAIL_CHUNK_START);
+    while (true) {
+      const offset = size - windowSize;
+      const buf = Buffer.allocUnsafe(windowSize);
+      let read = 0;
+      while (read < windowSize) {
+        const n = fs.readSync(fd, buf, read, windowSize - read, offset + read);
+        if (n <= 0) break;
+        read += n;
+      }
+      const view = read === windowSize ? buf : buf.subarray(0, read);
+      const lastNl = view.lastIndexOf(10);
+      // If we started mid-file, skip the leading partial line by starting after the first newline.
+      let startOffset = 0;
+      if (offset > 0) {
+        const firstNl = view.indexOf(10);
+        startOffset = firstNl === -1 ? view.length : firstNl + 1;
+      }
+      if (lastNl >= startOffset) {
+        const revEntries = [];
+        let totalLen = 0;
+        let pendingLast = lastEntry;
+        const pushEntry = (e) => {
+          totalLen += e.length + (revEntries.length ? 1 : 0);
+          revEntries.push(e);
+        };
+        let end = lastNl;
+        while (end >= startOffset) {
+          const prevNl = end > startOffset ? view.lastIndexOf(10, end - 1) : startOffset - 1;
+          const lineStart = prevNl < startOffset ? startOffset : prevNl + 1;
+          if (lineStart < end) {
+            let record;
+            try {
+              record = JSON.parse(view.toString("utf8", lineStart, end));
+            } catch {
+              record = null;
+            }
+            if (record) {
+              const recEntries = entriesFor(record);
+              if (recEntries.length) {
+                if (pendingLast !== null) {
+                  if (recEntries[recEntries.length - 1] !== pendingLast) pushEntry(pendingLast);
+                  pendingLast = null;
+                }
+                for (let i = recEntries.length - 1; i >= 0; i--) pushEntry(recEntries[i]);
+                if (totalLen > maxChars) break;
+              }
+            }
+          }
+          if (prevNl < startOffset) break;
+          end = prevNl;
+        }
+        if (totalLen > maxChars || offset === 0) {
+          if (pendingLast !== null) pushEntry(pendingLast);
+          revEntries.reverse();
+          return keepTail(revEntries, maxChars);
+        }
+      } else if (offset === 0) {
+        return lastEntry ? keepTail([lastEntry], maxChars) : "";
+      }
+      windowSize = Math.min(size, windowSize * 4);
+    }
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+export function buildDigest(
+  transcriptPath,
+  fromLine,
+  { maxChars = 60000, lastAssistantMessage, fromByte, needLineCount = true } = {},
+) {
   const last = clean(lastAssistantMessage);
   const lastEntry = last ? `ASSISTANT: ${clip(last, 2000)}` : null;
+
+  // Tail-only fast path for callers that do not track line numbers (e.g. `peka learn`).
+  if (!needLineCount && fromLine <= 0 && fromByte === undefined) {
+    const text = readTailDigestOnly(transcriptPath, maxChars, lastEntry);
+    if (text !== null) return { text, toLine: 0 };
+    return { text: "", toLine: fromLine };
+  }
 
   // Fast incremental path: only read bytes appended since the previous digest.
   if (typeof fromByte === "number" && fromByte > 0 && fromLine > 0) {

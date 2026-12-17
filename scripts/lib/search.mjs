@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { entriesFor } from "./digest.mjs";
 import { searchDevinTranscripts } from "./devin-sessions.mjs";
 
@@ -7,6 +8,9 @@ const RADIUS = 150;
 // Words that appear in synthetic entry prefixes ("USER: ", "ASSISTANT: ", "TOOL ", "[tool error] ").
 const SYNTHETIC_WORDS = ["user", "assistant", "tool", "error"];
 const PLAIN_TOKEN = /^[a-z0-9._/@-]+$/;
+const RG_MIN_FILES = 16;
+
+let rgAvailable = undefined;
 
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -14,11 +18,33 @@ function escapeRegExp(s) {
 
 // Needles that cannot match across JSON escaping or synthetic entry prefixes can be pre-filtered
 // directly on raw JSONL text before calling JSON.parse + entriesFor.
-function rawPrefilterRegexes(needles) {
+function rawPrefilterNeedles(needles) {
   return needles
     .filter((n) => PLAIN_TOKEN.test(n) && !SYNTHETIC_WORDS.some((w) => w.includes(n)))
-    .sort((a, b) => b.length - a.length)
-    .map((n) => new RegExp(escapeRegExp(n), "i"));
+    .sort((a, b) => b.length - a.length);
+}
+
+// When ripgrep is installed and many transcript files exist, let its multi-threaded SIMD scanner
+// narrow the file list before Node opens any files. Returns a Set of matching paths, or null to fall back.
+function rgFilterFiles(projectsDir, files, needle) {
+  if (rgAvailable === false || files.length < RG_MIN_FILES) return null;
+  const r = spawnSync("rg", ["-l", "-i", "-F", "--no-ignore", "--hidden", "--no-messages", "--glob", "*.jsonl", "--", needle, projectsDir], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 5000,
+  });
+  if (r.error) {
+    if (r.error.code === "ENOENT") rgAvailable = false;
+    return null;
+  }
+  rgAvailable = true;
+  if (r.status === 1) return new Set();
+  if (r.status !== 0) return null;
+  const matched = new Set();
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (line) matched.add(path.resolve(line));
+  }
+  return matched;
 }
 
 function sessionFiles(claudeHomeDir, project) {
@@ -60,10 +86,16 @@ function snippet(text, at) {
 export function searchTranscripts(claudeHomeDir, terms, { project, limit = 10, devinDbPath } = {}) {
   const needles = terms.map((t) => String(t).toLowerCase()).filter(Boolean);
   if (!needles.length || limit < 1) return [];
-  const prefilters = rawPrefilterRegexes(needles);
+  const safeNeedles = rawPrefilterNeedles(needles);
+  const prefilters = safeNeedles.map((n) => new RegExp(escapeRegExp(n), "i"));
   const useLatin1 = prefilters.length > 0;
+  let files = sessionFiles(claudeHomeDir, project);
+  if (useLatin1 && files.length >= RG_MIN_FILES) {
+    const matched = rgFilterFiles(path.join(claudeHomeDir, "projects"), files, safeNeedles[0]);
+    if (matched !== null) files = files.filter((s) => matched.has(path.resolve(s.file)));
+  }
   const hits = [];
-  for (const s of sessionFiles(claudeHomeDir, project)) {
+  for (const s of files) {
     let raw;
     try {
       // ASCII prefilter bytes are identical in latin1 and UTF-8, avoiding UTF-8 decoding
@@ -115,7 +147,8 @@ export function searchTranscripts(claudeHomeDir, terms, { project, limit = 10, d
     if (hits.length >= limit) break;
   }
   if (!devinDbPath) return hits;
-  const devinHits = searchDevinTranscripts(devinDbPath, terms, { project, limit });
+  const minWhen = hits.length >= limit ? hits[hits.length - 1].when : null;
+  const devinHits = searchDevinTranscripts(devinDbPath, terms, { project, limit, minWhen });
   if (!devinHits.length) return hits;
   return [...hits, ...devinHits].sort((a, b) => b.when.localeCompare(a.when)).slice(0, limit);
 }
