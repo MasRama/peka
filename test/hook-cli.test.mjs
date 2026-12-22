@@ -97,3 +97,28 @@ test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, UserProm
   assert.equal(stop.status, 0);
   assert.equal(stop.stdout, "");
 });
+
+test("the PostToolUse fast path passes shell commands that name a skill on to the handler", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-bash-hook-"));
+  const home = path.join(tmp, "peka");
+  const env = { ...process.env, PEKA_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "claude") };
+  fs.mkdirSync(path.join(home, "state"), { recursive: true });
+  fs.mkdirSync(path.join(home, "skills", "deploy"), { recursive: true });
+  fs.writeFileSync(path.join(home, "state", "setup.json"), "{}");
+  fs.writeFileSync(path.join(home, "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: d\n---\n");
+  const post = (tool_input) =>
+    spawnSync(process.execPath, [hook, "PostToolUse"], {
+      input: JSON.stringify({ session_id: "s", tool_name: "Bash", tool_input }),
+      env,
+      encoding: "utf8",
+    });
+  for (const input of [{ command: "ls" }, {}, { command: 3 }, { command: `cat ${home}/skills/deploy/SKILL.md` }]) {
+    const r = post(input);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "");
+  }
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state", "usage.json"), "utf8")).skills.deploy.uses, 1);
+  const session = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s.json"), "utf8"));
+  assert.equal(session.toolsSinceSkill, 4);
+  assert.equal(fs.existsSync(path.join(home, "state", "peka.log")), false);
+});

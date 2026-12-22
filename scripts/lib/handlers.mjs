@@ -53,6 +53,7 @@ import { changesSince, commitExists, describe, headCommit, mergeItems, summarize
 
 const DAY = 86400000;
 const HOUR = 3600000;
+const SHELL_TOOLS = new Set(["Bash", "exec"]);
 const PEKA_AGENT = /^peka:(reviewer|curator|learner)$/;
 // Entry points with no one at the keyboard: `claude -p`, the GitHub action, `claude mcp serve`.
 // A checkpoint there would replace the run's real output with a launch message.
@@ -364,6 +365,23 @@ function recordSkillUse(ctx, name) {
   saveUsage(ctx.d, usage);
 }
 
+const MAX_SHELL_SKILLS = 3;
+
+// Skills are often opened with `cat` or run from their scripts folder instead of through the
+// Skill tool. A command naming many skills is upkeep of the store, and one skill's script can
+// run dozens of times in a session, so that counts once an hour.
+function recordShellSkillUse(ctx, command) {
+  if (typeof command !== "string") return;
+  const named = new Set([...command.matchAll(/(?<!archive\/)\bskills\/([\w.-]+)\//g)].map((m) => m[1]));
+  const names = [...named].filter((name) => hasPekaSkill(ctx.d, name));
+  if (!names.length || names.length > MAX_SHELL_SKILLS) return;
+  const usage = loadUsage(ctx.d);
+  const due = names.filter((name) => since(ctx.now, usage.skills[name]?.lastUsed) >= HOUR);
+  if (!due.length) return;
+  for (const name of due) recordUse(usage, name, ctx.now.toISOString());
+  saveUsage(ctx.d, usage);
+}
+
 function userPromptExpansion(input, ctx) {
   recordSkillUse(ctx, input.command_name);
   return null;
@@ -431,6 +449,7 @@ function postToolUse(input, ctx) {
   if (input.tool_name === "Skill" || input.tool_name === "skill") used = input.tool_input?.skill;
   else if (input.tool_name === "Read" || input.tool_name === "read") used = skillNameFromRead(input, ctx);
   recordSkillUse(ctx, used);
+  if (SHELL_TOOLS.has(input.tool_name)) recordShellSkillUse(ctx, input.tool_input?.command);
   return unmanagedSkillWrite(input, ctx);
 }
 

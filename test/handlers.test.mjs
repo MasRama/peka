@@ -576,3 +576,24 @@ test("SessionStart says when the store's history stopped saving, until it works 
   assert.equal(dirty(ctx.d.home), "");
   assert.equal(handle("SessionStart", { session_id: "s4" }, ctx).systemMessage, undefined);
 });
+
+test("a skill opened or run through the shell counts as used, once an hour", () => {
+  const ctx = make();
+  for (const name of ["deploy", "rbx", "a", "b", "c", "d"]) addSkill(ctx, name);
+  const bash = (command, c = ctx) =>
+    handle("PostToolUse", { session_id: "s1", tool_name: "Bash", tool_input: { command } }, c);
+  bash(`sed -n 1,60p ${ctx.d.skills}/deploy/SKILL.md`);
+  bash("R=~/.claude/skills/rbx/scripts/rbx.py; python3 $R list");
+  bash("python3 ~/.claude/skills/rbx/scripts/rbx.py save");
+  assert.equal(loadUsage(ctx.d).skills.deploy.uses, 1);
+  assert.equal(loadUsage(ctx.d).skills.rbx.uses, 1);
+  assert.equal(loadUsage(ctx.d).skills.rbx.lastUsed, T0.toISOString());
+
+  bash("python3 ~/.claude/skills/rbx/scripts/rbx.py save", at(ctx, new Date(T0.getTime() + 2 * 3600000)));
+  assert.equal(loadUsage(ctx.d).skills.rbx.uses, 2);
+
+  // Maintenance across the store, archived copies, and unknown names are not use.
+  bash("wc -c skills/a/SKILL.md skills/b/SKILL.md skills/c/SKILL.md skills/d/SKILL.md");
+  bash(`cat ${ctx.d.archive}/a/SKILL.md; ls skills/nope/x; echo skills/`);
+  for (const name of ["a", "b", "c", "d", "nope"]) assert.equal(loadUsage(ctx.d).skills[name]?.uses ?? 0, 0);
+});
