@@ -72,6 +72,21 @@ test("digest leaves out injected records that are not the user speaking", () => 
   assert.equal(text, "USER: real request");
 });
 
+test("digest keeps what the user sent while Claude was working, not notices from tasks or agents", () => {
+  const queued = (attachment) => ({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", ...attachment } });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "peka-digest-")), "t.jsonl");
+  const records = [
+    queued({ prompt: "also use the blue one" }),
+    queued({ prompt: [{ type: "image", source: { data: "AAAA" } }, { type: "text", text: "like this" }] }),
+    queued({ prompt: "typed by a person", origin: { kind: "human" } }),
+    queued({ prompt: "a task finished", commandMode: "task-notification" }),
+    queued({ prompt: "from another agent", origin: { kind: "peer" } }),
+    { type: "attachment", attachment: { type: "file", prompt: "not a message" } },
+  ];
+  fs.writeFileSync(file, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  assert.equal(buildDigest(file, 0).text, "USER: also use the blue one\nUSER: like this\nUSER: typed by a person");
+});
+
 test("digest incremental fromByte reads only appended lines and falls back on file rewrite", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "peka-digest-byte-"));
   const file = path.join(dir, "t.jsonl");

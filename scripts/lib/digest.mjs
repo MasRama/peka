@@ -28,6 +28,17 @@ export function entriesFor(record) {
   const content = record.message?.content;
   const out = [];
 
+  // A message sent while Claude is working is not stored as a user turn. Notices from tasks
+  // and messages from other agents arrive the same way.
+  if (record.type === "attachment") {
+    const queued = record.attachment;
+    if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.isMeta) return out;
+    if (queued.origin && queued.origin.kind !== "human") return out;
+    const text = clean(blockText(queued.prompt));
+    if (text) out.push(`USER: ${text}`);
+    return out;
+  }
+
   if (record.type === "user") {
     if (record.isMeta || record.isCompactSummary || record.promptSource === "system") return out;
     if (typeof content === "string") {
