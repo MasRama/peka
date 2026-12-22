@@ -47,7 +47,7 @@ function rgFilterFiles(projectsDir, files, needle) {
   return matched;
 }
 
-function sessionFiles(claudeHomeDir, project) {
+export function sessionFiles(claudeHomeDir, project) {
   const projects = path.join(claudeHomeDir, "projects");
   let dirs = [];
   try {

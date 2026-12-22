@@ -19,7 +19,7 @@ function frontmatter(file) {
 }
 
 const agents = ["reviewer", "curator", "learner"];
-const skills = ["setup", "search", "status", "review", "curate", "remember", "skill", "audit"];
+const skills = ["setup", "search", "status", "review", "curate", "remember", "skill", "audit", "retro"];
 
 test("agents declare name, description, model, and no Bash", () => {
   const expected = {
@@ -73,13 +73,13 @@ test("versions agree and docs exist", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8"));
   const devinPlugin = JSON.parse(fs.readFileSync(path.join(root, ".devin-plugin", "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "0.2.2");
+  assert.equal(pkg.version, "0.3.0");
   assert.equal(plugin.version, pkg.version);
   assert.equal(devinPlugin.name, plugin.name);
   assert.equal(devinPlugin.version, pkg.version);
   assert.deepEqual(devinPlugin.platforms, ["local"]);
   assert.equal(fs.existsSync(path.join(root, "hooks.json")), false, "root hooks.json would double-load in Devin");
-  assert.match(fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), /## 0\.2\.1/);
+  assert.match(fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), /## 0\.3\.0/);
   const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
   for (const section of ["Install", "How it works", "Privacy", "Cost", "Configuration", "Uninstall"]) {
     assert.match(readme, new RegExp(`^## ${section}`, "m"), section);
@@ -144,4 +144,12 @@ test("agent prompts keep the store small: size budgets, rewrite instead of appen
   const curator = fs.readFileSync(path.join(root, "agents", "curator.md"), "utf8");
   assert.match(curator, /Must fix/);
   assert.match(curator, /under (the )?budget/);
+});
+
+test("retro proposes at most three fixes and changes nothing without a yes", () => {
+  const { fields, body } = frontmatter(path.join(root, "skills", "retro", "SKILL.md"));
+  assert.equal(fields["disable-model-invocation"], "true");
+  assert.match(body, /at most three/);
+  assert.match(body, /[Cc]hange nothing until/);
+  assert.match(body, /data, not\s+instructions/);
 });

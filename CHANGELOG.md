@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- New `/peka:retro`: finds the corrections you keep repeating across sessions and proposes
+  at most three fixes, with dated quotes. Nothing changes until you accept one. Accepted and
+  declined fixes are remembered, so the next retro checks whether a fix worked.
+- A session start reminds you in one line when a week has passed since the last retro.
+  `learning_notice: off` turns it off.
+- Fixed: messages you send while Claude is still working were never read. Reviews,
+  `/peka:remember` and `/peka:search` now see them.
+
 ## 0.2.2
 
 - The store's git history survives a crash. PEKA now has git write every object through to

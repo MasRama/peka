@@ -530,7 +530,30 @@ test("learning_notice weekly seeds silently, then summarizes a week of changes",
   const out = handle("SessionStart", { session_id: "w" }, at(ctx, new Date(T0.getTime() + 8 * DAY)));
   assert.equal(out.systemMessage, "PEKA this week: +1 memory. Details: /peka:status log");
   assert.ok(out.hookSpecificOutput.additionalContext);
-  assert.equal(handle("SessionStart", { session_id: "w" }, at(ctx, new Date(T0.getTime() + 16 * DAY))).systemMessage, undefined);
+  assert.doesNotMatch(handle("SessionStart", { session_id: "w" }, at(ctx, new Date(T0.getTime() + 16 * DAY))).systemMessage ?? "", /this week/);
+});
+
+test("a retro is suggested once a week, never beside another notice, and not after a recent one", () => {
+  const start = (ctx, days) => handle("SessionStart", { session_id: "w" }, at(ctx, new Date(T0.getTime() + days * DAY))).systemMessage;
+  const ctx = make({ env: { CLAUDE_PLUGIN_OPTION_LEARNING_NOTICE: "each" } });
+  assert.equal(start(ctx, 6), undefined);
+  assert.match(start(ctx, 7), /\/peka:retro/);
+  assert.equal(start(ctx, 8), undefined);
+  assert.match(start(ctx, 14), /\/peka:retro/);
+  const file = path.join(ctx.d.state, "retro.json");
+  const state = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...state, lastRunAt: new Date(T0.getTime() + 20 * DAY).toISOString() }));
+  assert.equal(start(ctx, 22), undefined);
+  assert.match(start(ctx, 27), /\/peka:retro/);
+
+  const weekly = make();
+  memoryFile(weekly, "a");
+  handle("SubagentStop", { session_id: "w", agent_id: "r", agent_type: "peka:reviewer" }, weekly);
+  assert.doesNotMatch(start(weekly, 8), /retro/);
+  assert.match(start(weekly, 9), /\/peka:retro/);
+
+  const script = make({ env: { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" } });
+  assert.equal(start(script, 30), undefined);
 });
 
 test("learning_notice weekly re-seeds when its commit is gone", () => {
@@ -539,7 +562,7 @@ test("learning_notice weekly re-seeds when its commit is gone", () => {
   memoryFile(ctx, "a");
   handle("SubagentStop", { session_id: "w", agent_id: "r", agent_type: "peka:reviewer" }, ctx);
   const later = new Date(T0.getTime() + 8 * DAY);
-  assert.equal(handle("SessionStart", { session_id: "w" }, at(ctx, later)).systemMessage, undefined);
+  assert.doesNotMatch(handle("SessionStart", { session_id: "w" }, at(ctx, later)).systemMessage ?? "", /this week/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ctx.d.state, "notice.json"), "utf8")).lastNoticeAt, later.toISOString());
 });
 

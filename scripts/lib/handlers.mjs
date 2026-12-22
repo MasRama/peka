@@ -44,6 +44,7 @@ import {
   writeCuratorReport,
 } from "./skills.mjs";
 import { buildDigest, writeDigest } from "./digest.mjs";
+import { loadRetro, saveRetro } from "./retro.mjs";
 import { buildDevinDigest } from "./devin-sessions.mjs";
 import { curatorInstruction, reviewerInstruction, sessionBrief } from "./prompts.mjs";
 import { autoCommit, ensureRepo } from "./git.mjs";
@@ -193,6 +194,21 @@ function weeklyNotice(ctx) {
   return text ? `PEKA this week: ${text}. Details: /peka:status log` : null;
 }
 
+// Once a week, a reminder that a retro is due. It only reminds: a retro reads a lot and asks
+// questions, so it runs when the user wants it, not in the middle of other work.
+function retroNudge(ctx) {
+  if (ctx.cfg.learningNotice === "off" || HEADLESS.has(ctx.env?.CLAUDE_CODE_ENTRYPOINT)) return null;
+  const r = loadRetro(ctx.d);
+  if (!r.lastRunAt && !r.seededAt) {
+    saveRetro(ctx.d, { ...r, seededAt: ctx.now.toISOString() });
+    return null;
+  }
+  const last = [r.lastRunAt, r.lastNudgeAt, r.seededAt].filter(Boolean).sort().at(-1);
+  if (since(ctx.now, last) < 7 * DAY) return null;
+  saveRetro(ctx.d, { ...r, lastNudgeAt: ctx.now.toISOString() });
+  return "PEKA: run /peka:retro to see which corrections you keep repeating, and fix them for good.";
+}
+
 function sessionStart(input, ctx) {
   ensureDirs(ctx.d);
   ensureRepo(ctx.d.home);
@@ -234,7 +250,8 @@ function sessionStart(input, ctx) {
   }
   const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
-  const notice = [historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n");
+  // One PEKA line at a time: a reminder that is due waits for the next session start.
+  const notice = [historyWarning(ctx), weeklyNotice(ctx) ?? retroNudge(ctx)].filter(Boolean).join("\n");
   return notice ? { systemMessage: notice, hookSpecificOutput: out } : { hookSpecificOutput: out };
 }
 

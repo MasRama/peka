@@ -87,7 +87,7 @@ async function setup(args) {
       ]);
       ensureDirs(d);
       ensureRepo(d.home);
-      writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.2", at: now.toISOString(), memoryDir, runtime: "devin" });
+      writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.3.0", at: now.toISOString(), memoryDir, runtime: "devin" });
       if (!fs.existsSync(configFile)) {
         writeJsonAtomic(configFile, {
           memory_interval: 10,
@@ -127,7 +127,7 @@ async function setup(args) {
     const r = applySettings(settingsFile, { memoryDir });
     ensureDirs(d);
     ensureRepo(d.home);
-    writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.2", at: now.toISOString(), memoryDir });
+    writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.3.0", at: now.toISOString(), memoryDir });
     syncLinks(d, path.join(claude, "skills"), globalSkills(d));
     out(
       `PEKA is set up. Home: ${d.home}`,
@@ -564,6 +564,42 @@ async function curate() {
   out(curatorInstruction({ report, d, model: cfg.curatorModel, lead, runtime }));
 }
 
+async function retro(args) {
+  requireSetup();
+  const { buildReport, collectTurns, loadRetro, saveRetro } = await import("./lib/retro.mjs");
+  const state = loadRetro(d);
+  if (args[0] === "done") {
+    args.shift();
+    const added = [];
+    for (const decision of ["applied", "declined"]) {
+      for (let what = option(args, `--${decision}`); what !== undefined; what = option(args, `--${decision}`)) {
+        added.push({ at: now.toISOString(), decision, what: what.replace(/\s+/g, " ").trim() });
+      }
+    }
+    if (!added.length || args.length) throw new UsageError('retro done needs --applied "<fix>" or --declined "<fix>"');
+    saveRetro(d, { ...state, decisions: [...state.decisions, ...added] });
+    return out(...added.map((x) => `Recorded as ${x.decision}: ${x.what}`));
+  }
+  const rawDays = option(args, "--days") ?? "7";
+  const project = option(args, "--project");
+  if (!/^\d+$/.test(rawDays) || Number(rawDays) < 1) throw new UsageError("--days takes a whole number of days");
+  if (args.length) throw new UsageError(`retro does not know "${args[0]}"`);
+  const days = Math.min(Number(rawDays), 365);
+  const found = collectTurns(claude, { days, now, project });
+  if (!found.sessions.length) return out(`Nothing typed in the last ${days} days${project ? ` in projects matching "${project}"` : ""}.`);
+  const report = buildReport(found, { days, now, decisions: state.decisions });
+  // Kept with the digests, which are removed after 7 days.
+  fs.mkdirSync(d.digests, { recursive: true });
+  const file = path.join(d.digests, `retro-${now.toISOString().replace(/[-:.TZ]/g, "")}.md`);
+  fs.writeFileSync(file, report.text);
+  saveRetro(d, { ...state, lastRunAt: now.toISOString() });
+  out(
+    `Report: ${file}`,
+    `Messages: ${report.shown} of ${report.total}, from ${report.sessions} sessions in ${days} days`,
+    `Memory index: ${path.join(d.memory, "MEMORY.md")}`,
+  );
+}
+
 async function history(raw) {
   requireSetup();
   if (raw !== undefined && !/^\d+$/.test(raw)) throw new UsageError("log takes a number of days");
@@ -597,6 +633,7 @@ const commands = {
   search: () => search(args),
   review: () => review(args),
   curate,
+  retro: () => retro(args),
   log: () => history(args[0]),
 };
 
@@ -605,7 +642,7 @@ try {
   await commands[command]();
 } catch (err) {
   if (err instanceof UsageError) {
-    process.stderr.write(`peka: ${err.message}\nUsage: peka setup --check|--apply [--runtime devin|claude] | legacy | status | where | show <name> | audit | adopt <skill> | learn [--session <id>] --mode decide|skill|memory | pin <skill> | unpin <skill> | search <terms…> [--project p] [--limit n] | review [--session <id>] | curate | log [days]\n`);
+    process.stderr.write(`peka: ${err.message}\nUsage: peka setup --check|--apply [--runtime devin|claude] | legacy | status | where | show <name> | audit | adopt <skill> | learn [--session <id>] --mode decide|skill|memory | pin <skill> | unpin <skill> | search <terms…> [--project p] [--limit n] | review [--session <id>] | curate | retro [--days n] [--project p] | retro done --applied|--declined <fix> | log [days]\n`);
     process.exit(2);
   }
   process.stderr.write(`${err?.name === "SettingsParseError" ? "" : "peka: "}${err.message}\n`);

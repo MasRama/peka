@@ -126,6 +126,23 @@ Start a new session afterwards.
    worked on that project count, so a deploy procedure is not lost while its project
    sits idle.
 
+### Retro: corrections that keep coming back
+
+The reviewer sees one stretch of one session, so it cannot notice that you said the same
+thing in five different sessions. `/peka:retro` can. It collects the messages you typed in
+the last 7 days in all projects, each with the reply it answered, and Claude looks for
+corrections that came back in at least two sessions. You get at most three proposals, each
+with dated quotes, the fix, and where it would go: a memory, a skill, `CLAUDE.md`, or a
+check such as a hook or a lint rule when a written rule was already there and did not hold.
+
+Nothing changes until you say yes to a proposal. What you accept and what you decline is
+remembered, so the next retro checks whether an earlier fix worked and does not bring up
+what you turned down.
+
+It runs in your session, without a subagent, and only when you ask. When a week has passed
+since the last one, a session start says so in one line. It reads Claude Code sessions, not
+Devin's.
+
 ### Keeping the store small
 
 Everything PEKA saves is loaded into later sessions, so it saves little and keeps it short:
@@ -208,13 +225,14 @@ repo.
 | `/peka:search <terms>` | search your past sessions in all projects (faster with ripgrep `rg` on PATH) |
 | `/peka:review` | learn from the current session now |
 | `/peka:curate` | tidy memory and skills now |
+| `/peka:retro [--days n] [--project p]` | find the corrections you keep repeating and propose up to three fixes |
 
 ## Privacy
 
 - Everything lives under `~/.peka` and `~/.claude` on your machine. PEKA makes no network
   calls and the git repository has no remote.
-- Session digests handed to the reviewer are stored in `~/.peka/state/digests` and
-  removed after 7 days.
+- Session digests handed to the reviewer, and the messages collected for a retro, are
+  stored in `~/.peka/state/digests` and removed after 7 days.
 - The reviewer is told never to store secrets, but it reads what you said in the
   session. Look through `~/.peka/memory` now and then, and do not add a remote to
   `~/.peka` unless you are comfortable with its contents leaving your machine.
@@ -246,7 +264,7 @@ Set when you enable the plugin, and editable later in `/config`:
 | `reviewer_model` | `sonnet` | `sonnet`, `opus`, `haiku`, or `inherit` |
 | `curator_model` | `opus` | `sonnet`, `opus`, `haiku`, or `inherit` |
 | `auto_commit` | `true` | commit `~/.peka` after each review |
-| `learning_notice` | `weekly` | `weekly`: one line a week on what PEKA saved; `each`: one line after every save; `off` |
+| `learning_notice` | `weekly` | `weekly`: one line a week on what PEKA saved; `each`: one line after every save; `off`, which also turns off the weekly retro reminder |
 
 Learning notices and `/peka:status log` read the git history of `~/.peka`, so they need
 git and `auto_commit` on. If a commit fails, PEKA says so at the next session start; your
