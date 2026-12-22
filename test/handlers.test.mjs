@@ -549,3 +549,30 @@ test("learning_notice off never speaks", () => {
   assert.equal(handle("SubagentStop", { session_id: "w", agent_id: "r", agent_type: "peka:reviewer" }, ctx), null);
   assert.equal(handle("SessionStart", { session_id: "w" }, at(ctx, new Date(T0.getTime() + 30 * DAY))).systemMessage, undefined);
 });
+
+function breakHead(home) {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: home }).toString().trim();
+  const object = path.join(home, ".git", "objects", head.slice(0, 2), head.slice(2));
+  const good = fs.readFileSync(object);
+  fs.chmodSync(object, 0o644);
+  fs.writeFileSync(object, "");
+  return () => fs.writeFileSync(object, good);
+}
+
+test("SessionStart says when the store's history stopped saving, until it works again", () => {
+  const ctx = make();
+  const repair = breakHead(ctx.d.home);
+  fs.writeFileSync(path.join(ctx.d.memory, "fact.md"), "---\nname: fact\ndescription: d\n---\n");
+  handle("SubagentStop", { session_id: "s1", agent_type: "peka:reviewer" }, ctx);
+  assert.match(fs.readFileSync(path.join(ctx.d.state, "peka.log"), "utf8"), /commit failed: /);
+
+  const broken = handle("SessionStart", { session_id: "s2" }, ctx);
+  assert.match(broken.systemMessage, /^PEKA: .*history.* is not being saved/);
+  assert.match(broken.systemMessage, /still saved/);
+  assert.ok(broken.hookSpecificOutput.additionalContext);
+
+  repair();
+  assert.equal(handle("SessionStart", { session_id: "s3" }, ctx).systemMessage, undefined);
+  assert.equal(dirty(ctx.d.home), "");
+  assert.equal(handle("SessionStart", { session_id: "s4" }, ctx).systemMessage, undefined);
+});

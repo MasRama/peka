@@ -119,3 +119,35 @@ test("applySettings writes through a symlinked settings file and keeps its mode"
   assert.equal(JSON.parse(fs.readFileSync(real, "utf8")).autoMemoryDirectory, "/m");
   assert.equal(fs.statSync(real).mode & 0o777, 0o600);
 });
+
+test("commits write their objects through to disk", () => {
+  const home = tmp("peka-git-");
+  const trace = path.join(tmp("peka-trace-"), "trace.json");
+  process.env.GIT_TRACE2_EVENT = trace;
+  try {
+    ensureRepo(home);
+    fs.writeFileSync(path.join(home, "a.md"), "hello");
+    assert.equal(autoCommit(home, "peka: test"), true);
+  } finally {
+    delete process.env.GIT_TRACE2_EVENT;
+  }
+  const starts = fs.readFileSync(trace, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.event === "start");
+  const writes = starts.filter((e) => e.argv.includes("add") || e.argv.includes("commit"));
+  assert.ok(writes.length >= 4);
+  for (const e of writes) assert.ok(e.argv.includes("core.fsync=all"), e.argv.join(" "));
+});
+
+test("autoCommit reports why a commit failed", () => {
+  const home = tmp("peka-git-");
+  ensureRepo(home);
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: home }).toString().trim();
+  const object = path.join(home, ".git", "objects", head.slice(0, 2), head.slice(2));
+  fs.chmodSync(object, 0o644);
+  fs.writeFileSync(object, "");
+  fs.writeFileSync(path.join(home, "a.md"), "hello");
+  const errors = [];
+  assert.equal(autoCommit(home, "peka: test", (message) => errors.push(message)), false);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^(error|fatal): .+/);
+  assert.doesNotMatch(errors[0], /\n/);
+});

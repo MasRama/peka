@@ -139,8 +139,33 @@ function sessionRepo(ctx, input) {
   return repoOf(inputCwd(input, ctx), { home: ctx.userHome });
 }
 
+function commitErrorFile(ctx) {
+  return path.join(ctx.d.state, "commit-error.json");
+}
+
+// A failed commit loses nothing in the store, but its history stops there. Keep the reason
+// until a commit works again, so the next session start can say so.
 function commit(ctx, message) {
-  if (ctx.cfg.autoCommit) autoCommit(ctx.d.home, message);
+  if (!ctx.cfg.autoCommit) return;
+  let failed = null;
+  autoCommit(ctx.d.home, message, (reason) => {
+    failed = reason;
+  });
+  if (failed) {
+    log(ctx.d, `commit failed: ${failed}`);
+    writeJsonAtomic(commitErrorFile(ctx), { at: ctx.now.toISOString(), reason: failed });
+  } else {
+    fs.rmSync(commitErrorFile(ctx), { force: true });
+  }
+}
+
+// Another session holding git's lock also fails a commit, so try once more before speaking up.
+function historyWarning(ctx) {
+  if (!ctx.cfg.autoCommit || !fs.existsSync(commitErrorFile(ctx))) return null;
+  commit(ctx, "peka: save pending changes");
+  const { reason } = readJson(commitErrorFile(ctx), {});
+  if (!reason) return null;
+  return `PEKA: the change history of ${ctx.d.home} is not being saved (git: ${reason}). Memories and skills are still saved. Ask your agent to repair that git repository, after making a copy of its .git folder.`;
 }
 
 // The session's project, worked out once from its directory and kept in the session state.
@@ -204,12 +229,11 @@ function sessionStart(input, ctx) {
       indexText,
     });
     sync(ctx, repo);
-    const notice = weeklyNotice(ctx);
-    return context("SessionStart", notice ? `${brief}\n\n${notice}` : brief);
+    return context("SessionStart", [brief, historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n\n"));
   }
   const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
-  const notice = weeklyNotice(ctx);
+  const notice = [historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n");
   return notice ? { systemMessage: notice, hookSpecificOutput: out } : { hookSpecificOutput: out };
 }
 
