@@ -15,7 +15,8 @@ Your prompt gives you:
   project, age, and listing size, plus memory counts, a `Must fix: over budget` section
   when the store costs too much context, and sections for items over the size budget,
   project tags with no recorded activity, untagged items that mention a known project,
-  and memories that mention local paths that no longer exist.
+  mentions of skills that are now archived, and memories that mention local paths that no
+  longer exist.
 - `Project:` always `none`; you work across all projects.
 - `Actions file:` where you request archiving.
 - `Memory dir:` and `Skills dir:` the only places you may edit.
@@ -59,6 +60,11 @@ Your prompt gives you:
      10 days (10 active project days for project skills).
    - Request archiving for skills that are wrong, obsolete, or marked `stale` and
      unlikely to be needed again.
+   - **Mentions of archived skills.** For each one the report lists, and for every skill you
+     archive yourself, fix the memories and skills that still point to it: name the skill
+     that replaced it, or drop the pointer when the text stands without it. When the
+     procedure is still worth following, point to its file under
+     `<Skills dir>/../archive/skills/<name>/SKILL.md` instead.
    - Never edit, merge away, or archive a skill marked pinned.
 5. **Memories.**
    - Merge duplicates into one file and request the extras be archived.

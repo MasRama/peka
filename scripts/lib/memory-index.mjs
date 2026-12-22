@@ -54,7 +54,9 @@ function sorted(memories) {
 function entry(m, prefix = "") {
   const text = m.description.replace(/\s+/g, " ").trim() || "(no description)";
   const clipped = text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION - 1)}…` : text;
-  return `- [${m.name}](${prefix}${m.file}) — ${clipped}`;
+  // This line loads into every session: write the file name once unless the name differs from it.
+  const file = `${prefix}${m.file}`;
+  return `- ${m.file === `${m.name}.md` ? file : `[${m.name}](${file})`} — ${clipped}`;
 }
 
 function byProject(memories) {
@@ -98,7 +100,7 @@ function render(memories) {
   const groups = byProject(memories);
   const projectLines = [...groups].map(([p, list]) => {
     const count = `${list.length} ${list.length === 1 ? "memory" : "memories"}`;
-    return `- ${p}: ${count}, see [projects/${p}.md](projects/${p}.md)`;
+    return `- ${p}: ${count}, see projects/${p}.md`;
   });
   const tail = projectLines.length ? ["", "## Projects", ...projectLines] : [];
   const headerBytes = Buffer.byteLength(HEADER) + 1;

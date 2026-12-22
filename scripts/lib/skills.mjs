@@ -196,6 +196,12 @@ export function applyLifecycle(d, usage, now, cfg, projects = loadProjects(d)) {
   const result = { stale: [], archived: [], reactivated: [] };
   for (const name of listSkills(d)) {
     const entry = (usage.skills[name] ??= {});
+    // Listed but marked archived: someone brought it back, so it gets a fresh start.
+    if (entry.state === "archived") {
+      delete entry.created;
+      delete entry.lastUsed;
+      entry.uses = 0;
+    }
     if (!entry.created) {
       entry.created = now.toISOString();
       entry.uses ??= 0;
@@ -326,6 +332,29 @@ export function untaggedCandidates(d, items = readStoreItems(d)) {
     if (hits.length) out.push(`${item.label}: ${hits.join(", ")}`);
   }
   return out;
+}
+
+// Memories and skills that still send Claude to a skill that is now in the archive, without
+// saying so. One-word names are skipped: they also turn up as plain words.
+export function archivedMentions(d, { skills, memories } = readStoreItems(d)) {
+  let names = [];
+  try {
+    names = fs.readdirSync(d.archive);
+  } catch {
+    return [];
+  }
+  const live = new Set(skills.map((k) => k.name));
+  const patterns = names
+    .filter((name) => name.includes("-") && !live.has(name))
+    .map((name) => ({ name, re: new RegExp(`(?<![\\w/-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`) }));
+  const mentions = (raw) =>
+    patterns.filter(({ name, re }) => re.test(bodyOf(raw)) && !raw.includes(`archive/skills/${name}`)).map(({ name }) => name);
+  return [
+    ...memories.map((m) => ({ label: `memory ${m.file}`, found: mentions(m.raw) })),
+    ...skills.map((k) => ({ label: `skill ${k.name}`, found: mentions(k.raw) })),
+  ]
+    .filter(({ found }) => found.length)
+    .map(({ label, found }) => `${label}: ${found.join(", ")}`);
 }
 
 // Skills and memories past their size budget: usually a session log that should be rewritten.
@@ -468,6 +497,7 @@ export function writeCuratorReport(d, usage, now, { overflow = 0, home = expandH
     ),
     ...section("Over the size budget (rewrite shorter)", oversized),
     ...section("Untagged memories and skills that mention a known project", untagged),
+    ...section("Mentions of archived skills", archivedMentions(d, items)),
     ...section("Memories mentioning missing local paths", missing),
     "",
   ].join("\n");

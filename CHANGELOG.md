@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.2
+
+- The store's git history survives a crash. PEKA now has git write every object through to
+  disk; before, a power cut right after a commit could empty the newest objects and leave
+  the whole history unreadable.
+- A commit that fails is no longer silent. The reason goes to `state/peka.log`, and each
+  session start says that the history is not being saved until a commit works again.
+- Skills opened with `cat` or run from their `scripts/` folder count as used, at most once
+  an hour. They used to look unused and could be archived while in daily use.
+- A skill moved back out of the archive starts with a fresh age instead of being archived
+  again the next day.
+- The curator report lists memories and skills that still point to an archived skill, and
+  the curator fixes them.
+- `MEMORY.md` writes each file name once (`- name.md — fact`), which leaves room for about a
+  quarter more memories within the same budget.
+
 ## 0.2.1
 
 - Hooks start faster. Ordinary tool calls (`PreToolUse`, `PostToolUse`) and normal prompts

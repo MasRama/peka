@@ -135,11 +135,12 @@ async function dispatch(ev, input, dir) {
       }
       if (activeDevin) return null;
 
-      // Delegate the rare Skill / SKILL.md Read / Write cases to full handler so logic stays in one place.
+      // Delegate the rare Skill / SKILL.md Read / Write / shell cases to full handler so logic stays in one place.
       const rawPath = input.tool_input?.file_path;
       const isSkillEvent =
         tool === "Skill" ||
         tool === "skill" ||
+        ((tool === "Bash" || tool === "exec") && String(input.tool_input?.command ?? "").includes("skills/")) ||
         ((tool === "Read" || tool === "read" || tool === "Write" || tool === "write") &&
           typeof rawPath === "string" &&
           path.basename(rawPath) === "SKILL.md");

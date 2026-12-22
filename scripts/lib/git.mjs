@@ -2,8 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
+// By default git leaves new objects in the page cache, so a crash or power cut right after a
+// commit can empty them and break the whole history. fsync everything this repo writes.
+const DURABLE = ["-c", "core.fsync=all"];
+
 function git(home, args) {
-  return execFileSync("git", args, { cwd: home, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  return execFileSync("git", [...DURABLE, ...args], { cwd: home, stdio: ["ignore", "pipe", "pipe"] }).toString();
 }
 
 function hasIdentity(home) {
@@ -45,11 +49,18 @@ export function ensureRepo(home) {
   }
 }
 
-export function autoCommit(home, message) {
+function reason(err) {
+  const lines = String(err?.stderr || err?.message || err).split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "unknown error";
+}
+
+// Never throws. `onError` gets git's one-line reason when there was something to do and it failed.
+export function autoCommit(home, message, onError = () => {}) {
   try {
     if (!fs.existsSync(path.join(home, ".git"))) return false;
     return stageAndCommit(home, message);
-  } catch {
+  } catch (err) {
+    onError(reason(err));
     return false;
   }
 }

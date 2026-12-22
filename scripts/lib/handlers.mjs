@@ -53,6 +53,7 @@ import { changesSince, commitExists, describe, headCommit, mergeItems, summarize
 
 const DAY = 86400000;
 const HOUR = 3600000;
+const SHELL_TOOLS = new Set(["Bash", "exec"]);
 const PEKA_AGENT = /^peka:(reviewer|curator|learner)$/;
 // Entry points with no one at the keyboard: `claude -p`, the GitHub action, `claude mcp serve`.
 // A checkpoint there would replace the run's real output with a launch message.
@@ -139,8 +140,33 @@ function sessionRepo(ctx, input) {
   return repoOf(inputCwd(input, ctx), { home: ctx.userHome });
 }
 
+function commitErrorFile(ctx) {
+  return path.join(ctx.d.state, "commit-error.json");
+}
+
+// A failed commit loses nothing in the store, but its history stops there. Keep the reason
+// until a commit works again, so the next session start can say so.
 function commit(ctx, message) {
-  if (ctx.cfg.autoCommit) autoCommit(ctx.d.home, message);
+  if (!ctx.cfg.autoCommit) return;
+  let failed = null;
+  autoCommit(ctx.d.home, message, (reason) => {
+    failed = reason;
+  });
+  if (failed) {
+    log(ctx.d, `commit failed: ${failed}`);
+    writeJsonAtomic(commitErrorFile(ctx), { at: ctx.now.toISOString(), reason: failed });
+  } else {
+    fs.rmSync(commitErrorFile(ctx), { force: true });
+  }
+}
+
+// Another session holding git's lock also fails a commit, so try once more before speaking up.
+function historyWarning(ctx) {
+  if (!ctx.cfg.autoCommit || !fs.existsSync(commitErrorFile(ctx))) return null;
+  commit(ctx, "peka: save pending changes");
+  const { reason } = readJson(commitErrorFile(ctx), {});
+  if (!reason) return null;
+  return `PEKA: the change history of ${ctx.d.home} is not being saved (git: ${reason}). Memories and skills are still saved. Ask your agent to repair that git repository, after making a copy of its .git folder.`;
 }
 
 // The session's project, worked out once from its directory and kept in the session state.
@@ -204,12 +230,11 @@ function sessionStart(input, ctx) {
       indexText,
     });
     sync(ctx, repo);
-    const notice = weeklyNotice(ctx);
-    return context("SessionStart", notice ? `${brief}\n\n${notice}` : brief);
+    return context("SessionStart", [brief, historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n\n"));
   }
   const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
-  const notice = weeklyNotice(ctx);
+  const notice = [historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n");
   return notice ? { systemMessage: notice, hookSpecificOutput: out } : { hookSpecificOutput: out };
 }
 
@@ -340,6 +365,23 @@ function recordSkillUse(ctx, name) {
   saveUsage(ctx.d, usage);
 }
 
+const MAX_SHELL_SKILLS = 3;
+
+// Skills are often opened with `cat` or run from their scripts folder instead of through the
+// Skill tool. A command naming many skills is upkeep of the store, and one skill's script can
+// run dozens of times in a session, so that counts once an hour.
+function recordShellSkillUse(ctx, command) {
+  if (typeof command !== "string") return;
+  const named = new Set([...command.matchAll(/(?<!archive\/)\bskills\/([\w.-]+)\//g)].map((m) => m[1]));
+  const names = [...named].filter((name) => hasPekaSkill(ctx.d, name));
+  if (!names.length || names.length > MAX_SHELL_SKILLS) return;
+  const usage = loadUsage(ctx.d);
+  const due = names.filter((name) => since(ctx.now, usage.skills[name]?.lastUsed) >= HOUR);
+  if (!due.length) return;
+  for (const name of due) recordUse(usage, name, ctx.now.toISOString());
+  saveUsage(ctx.d, usage);
+}
+
 function userPromptExpansion(input, ctx) {
   recordSkillUse(ctx, input.command_name);
   return null;
@@ -407,6 +449,7 @@ function postToolUse(input, ctx) {
   if (input.tool_name === "Skill" || input.tool_name === "skill") used = input.tool_input?.skill;
   else if (input.tool_name === "Read" || input.tool_name === "read") used = skillNameFromRead(input, ctx);
   recordSkillUse(ctx, used);
+  if (SHELL_TOOLS.has(input.tool_name)) recordShellSkillUse(ctx, input.tool_input?.command);
   return unmanagedSkillWrite(input, ctx);
 }
 

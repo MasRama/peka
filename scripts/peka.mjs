@@ -87,7 +87,7 @@ async function setup(args) {
       ]);
       ensureDirs(d);
       ensureRepo(d.home);
-      writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.1", at: now.toISOString(), memoryDir, runtime: "devin" });
+      writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.2", at: now.toISOString(), memoryDir, runtime: "devin" });
       if (!fs.existsSync(configFile)) {
         writeJsonAtomic(configFile, {
           memory_interval: 10,
@@ -127,7 +127,7 @@ async function setup(args) {
     const r = applySettings(settingsFile, { memoryDir });
     ensureDirs(d);
     ensureRepo(d.home);
-    writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.1", at: now.toISOString(), memoryDir });
+    writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.2.2", at: now.toISOString(), memoryDir });
     syncLinks(d, path.join(claude, "skills"), globalSkills(d));
     out(
       `PEKA is set up. Home: ${d.home}`,

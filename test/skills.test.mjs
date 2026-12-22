@@ -427,3 +427,29 @@ test("budgetProblems flags a MEMORY.md over its budget", () => {
   assert.match(text, /MEMORY\.md size: 10500 characters \(budget about 10000\)/);
   assert.match(text, /## Must fix: over budget\n\n- MEMORY\.md: 10500 characters, 500 over its 10000 budget/);
 });
+
+test("a skill brought back from the archive starts over instead of being archived again", () => {
+  const { d } = setup();
+  addSkill(d, "back");
+  const old = "2026-01-01T00:00:00.000Z";
+  const now = new Date("2026-05-01T00:00:00Z");
+  const usage = { skills: { back: { created: old, uses: 1, lastUsed: old, state: "archived" } } };
+  assert.deepEqual(applyLifecycle(d, usage, now, cfg).archived, []);
+  assert.deepEqual(usage.skills.back, { created: now.toISOString(), uses: 0, state: "active" });
+  assert.deepEqual(applyLifecycle(d, usage, new Date(now.getTime() + 10 * DAY), cfg).archived, ["back"]);
+});
+
+test("writeCuratorReport lists mentions of archived skills that do not say where they went", () => {
+  const { d } = setup();
+  addSkill(d, "gone-skill");
+  addSkill(d, "plain");
+  addSkill(d, "kept");
+  archiveSkill(d, "gone-skill", new Date("2026-05-01T00:00:00Z"));
+  archiveSkill(d, "plain", new Date("2026-05-01T00:00:00Z"));
+  fs.appendFileSync(path.join(d.skills, "kept", "SKILL.md"), "Then follow `gone-skill`.\n");
+  fs.writeFileSync(path.join(d.memory, "m1.md"), "---\nname: m1\ndescription: d\n---\nUse skill `gone-skill`, a plain word, and not gone-skill-two.\n");
+  fs.writeFileSync(path.join(d.memory, "m2.md"), "---\nname: m2\ndescription: d\n---\nSkill `gone-skill` is now at archive/skills/gone-skill/SKILL.md.\n");
+  const text = fs.readFileSync(writeCuratorReport(d, { skills: {} }, new Date("2026-05-02T00:00:00Z")), "utf8");
+  const part = text.split("## Mentions of archived skills")[1]?.split("## ")[0] ?? "";
+  assert.deepEqual(part.trim().split("\n"), ["- memory m1.md: gone-skill", "- skill kept: gone-skill"]);
+});
