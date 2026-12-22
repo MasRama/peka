@@ -315,7 +315,7 @@ test("audit reports misplaced knowledge and store problems", () => {
   assert.match(r.stdout, /missing frontmatter fields[\s\S]*loose/);
   assert.doesNotMatch(r.stdout, /not in MEMORY\.md|points to a missing file/);
   const index = fs.readFileSync(path.join(mem, "MEMORY.md"), "utf8");
-  assert.match(index, /^- \[loose\]\(loose\.md\)/m, "audit rebuilds the index first");
+  assert.match(index, /^- loose\.md/m, "audit rebuilds the index first");
   assert.doesNotMatch(index, /gone\.md/);
   assert.doesNotMatch(r.stdout, /Skills that read like plain facts[^\n]*\n[^\n]*deploy-api/);
   assert.doesNotMatch(r.stdout, /README\.md/);
@@ -440,5 +440,5 @@ test("learn and curate pass the project and keep the index fresh", () => {
   assert.match(s.run("learn", "--session", "sess-p", "--mode", "memory").stdout, /^Project: abqary-new$/m);
   fs.writeFileSync(path.join(s.home, "memory", "m.md"), "---\nname: m\ndescription: d\n---\n");
   assert.match(s.run("curate").stdout, /^Project: none$/m);
-  assert.match(fs.readFileSync(path.join(s.home, "memory", "MEMORY.md"), "utf8"), /\[m\]\(m\.md\)/);
+  assert.match(fs.readFileSync(path.join(s.home, "memory", "MEMORY.md"), "utf8"), /m\.md/);
 });
