@@ -137,7 +137,8 @@ Everything PEKA saves is loaded into later sessions, so it saves little and keep
   shorter; updates replace what changed instead of appending history. Files that are
   already too long may only shrink, and `/peka:status` and the curator report list them.
 - **Unused skills go first.** A skill nobody has used is archived after 10 days (10 active
-  days of its project for a project skill). Archived items stay in `archive/` and git.
+  days of its project for a project skill). Opening a skill with `cat` or running its
+  scripts counts as use too. Archived items stay in `archive/` and git.
 - **Context budgets.** The global skill listing (about 8,000 characters) and `MEMORY.md`
   (about 10,000 characters) load into every session. When either passes its budget, the
   curator report lists it under `Must fix`, the curator runs without waiting for its
@@ -248,7 +249,8 @@ Set when you enable the plugin, and editable later in `/config`:
 | `learning_notice` | `weekly` | `weekly`: one line a week on what PEKA saved; `each`: one line after every save; `off` |
 
 Learning notices and `/peka:status log` read the git history of `~/.peka`, so they need
-git and `auto_commit` on.
+git and `auto_commit` on. If a commit fails, PEKA says so at the next session start; your
+memories and skills are saved either way.
 
 Environment variables:
 

@@ -73,7 +73,7 @@ test("versions agree and docs exist", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8"));
   const devinPlugin = JSON.parse(fs.readFileSync(path.join(root, ".devin-plugin", "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "0.2.1");
+  assert.equal(pkg.version, "0.2.2");
   assert.equal(plugin.version, pkg.version);
   assert.equal(devinPlugin.name, plugin.name);
   assert.equal(devinPlugin.version, pkg.version);
