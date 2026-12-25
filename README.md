@@ -266,6 +266,8 @@ Set when you enable the plugin, and editable later in `/config`:
 | `auto_commit` | `true` | commit `~/.peka` after each review |
 | `learning_notice` | `weekly` | `weekly`: one line a week on what PEKA saved; `each`: one line after every save; `off`, which also turns off the weekly retro reminder |
 
+On Claude Code, PEKA's agents run at medium effort, whatever effort your session uses.
+
 Learning notices and `/peka:status log` read the git history of `~/.peka`, so they need
 git and `auto_commit` on. If a commit fails, PEKA says so at the next session start; your
 memories and skills are saved either way.

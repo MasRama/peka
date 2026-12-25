@@ -32,6 +32,7 @@ test("agents declare name, description, model, and no Bash", () => {
     assert.equal(fields.name, name);
     assert.ok(fields.description.length > 20);
     assert.equal(fields.model, expected[name].model, name);
+    assert.equal(fields.effort, "medium", name);
     assert.equal(fields.background, expected[name].background, name);
     assert.equal(fields.tools, "Read, Write, Edit, Glob, Grep");
     assert.ok(body.trim().length > 200);
@@ -73,7 +74,7 @@ test("versions agree and docs exist", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const plugin = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8"));
   const devinPlugin = JSON.parse(fs.readFileSync(path.join(root, ".devin-plugin", "plugin.json"), "utf8"));
-  assert.equal(pkg.version, "0.3.0");
+  assert.equal(pkg.version, "0.3.1");
   assert.equal(plugin.version, pkg.version);
   assert.equal(devinPlugin.name, plugin.name);
   assert.equal(devinPlugin.version, pkg.version);
