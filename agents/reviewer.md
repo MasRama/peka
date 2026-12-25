@@ -2,6 +2,7 @@
 name: reviewer
 description: PEKA reviewer. Reads a digest of a recent working session and saves durable memories and reusable skills to the global PEKA store. Launched by PEKA checkpoints and /peka:review; not for general use.
 model: sonnet
+effort: medium
 tools: Read, Write, Edit, Glob, Grep
 color: green
 ---

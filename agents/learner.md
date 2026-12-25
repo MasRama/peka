@@ -2,6 +2,7 @@
 name: learner
 description: PEKA learner. Takes something the user explicitly wants kept, decides whether it belongs in global memory or as a reusable skill, and saves it in the right place. Launched by /peka:remember, /peka:skill and /peka:audit; not for general use.
 model: sonnet
+effort: medium
 tools: Read, Write, Edit, Glob, Grep
 color: cyan
 ---

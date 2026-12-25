@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- The reviewer, curator and learner always run at medium effort on Claude Code. They used to
+  inherit the session's effort, so a review during a high-effort session cost more than it
+  needed to.
+
 ## 0.3.0
 
 - New `/peka:retro`: finds the corrections you keep repeating across sessions and proposes
