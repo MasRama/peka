@@ -92,8 +92,10 @@ async function setup(args) {
         writeJsonAtomic(configFile, {
           memory_interval: 10,
           skill_interval: 60,
+          curator_interval_days: 7,
           reviewer_model: "sonnet",
           curator_model: "opus",
+          auto_save: true,
           auto_commit: true,
           learning_notice: "weekly",
         });
@@ -261,7 +263,7 @@ async function status() {
     ...listingSummary(d, summaryStats),
     ...skillGroups(skills, usage, conflicts, projects, skillAge),
     "",
-    `Curator: last run ${curator.lastRunAt ?? "never"}`,
+    `Curator: ${cfg.curatorIntervalDays ? `every ${cfg.curatorIntervalDays} days` : "only on /peka:curate"}, last run ${curator.lastRunAt ?? "never"}`,
     `Review every ${cfg.memoryInterval} turns (memory) / ${cfg.skillInterval} tool calls (skills); reviewer ${cfg.reviewerModel}, curator ${cfg.curatorModel}, auto-commit ${cfg.autoCommit ? "on" : "off"}`,
     "Open one in full with /peka:status show <name>.",
   );

@@ -242,6 +242,30 @@ test("curator fires early, at most once a day, while the store is over budget", 
   assert.ok(handle("Stop", stopInput(), at(ctx, new Date(T0.getTime() + 26 * 3600000))), "still over budget the next day");
 });
 
+test("all intervals at 0 start no agent, even when overdue and over budget, and memory still loads", () => {
+  const ctx = make({
+    env: {
+      CLAUDE_PLUGIN_OPTION_MEMORY_INTERVAL: "0",
+      CLAUDE_PLUGIN_OPTION_SKILL_INTERVAL: "0",
+      CLAUDE_PLUGIN_OPTION_CURATOR_INTERVAL_DAYS: "0",
+    },
+  });
+  for (let i = 0; i < 20; i++) {
+    fs.mkdirSync(path.join(ctx.d.skills, `s${i}`), { recursive: true });
+    fs.writeFileSync(path.join(ctx.d.skills, `s${i}`, "SKILL.md"), `---\nname: s${i}\ndescription: ${"x".repeat(500)}\n---\n`);
+  }
+  fs.writeFileSync(path.join(ctx.d.state, "curator.json"), JSON.stringify({ lastRunAt: T0.toISOString() }));
+  saveSession(ctx.d, "s1", { turnsSinceMemory: 500, toolsSinceSkill: 500, lastDigestLine: 0 });
+  assert.equal(handle("Stop", stopInput(), at(ctx, new Date(T0.getTime() + 30 * DAY))), null);
+
+  fs.writeFileSync(path.join(ctx.d.memory, "likes-pnpm.md"), "---\nname: likes-pnpm\ndescription: Uses pnpm\nmetadata:\n  type: user\n---\nUses pnpm.\n");
+  assert.match(handle("SessionStart", { session_id: "s2" }, ctx).hookSpecificOutput.additionalContext, /PEKA is active/);
+  assert.match(fs.readFileSync(path.join(ctx.d.memory, "MEMORY.md"), "utf8"), /likes-pnpm/);
+
+  const done = handle("SubagentStop", { session_id: "s1", agent_id: "c", agent_type: "peka:curator" }, ctx);
+  assert.match(done.systemMessage, /still over budget.*Run \/peka:curate to continue\.$/);
+});
+
 test("SubagentStop for the curator says when the store is still over budget", () => {
   const ctx = make();
   for (let i = 0; i < 20; i++) {
@@ -427,6 +451,16 @@ function memoryFile(ctx, name, project) {
   const meta = project ? `metadata:\n  type: project\n  project: ${project}\n` : "metadata:\n  type: user\n";
   fs.writeFileSync(path.join(ctx.d.memory, `${name}.md`), `---\nname: ${name}\ndescription: about ${name}\n${meta}---\nBody.\n`);
 }
+
+test("auto_save off: the session brief saves only on request", () => {
+  for (const env of [{}, { DEVIN_PROJECT_DIR: "/work/app" }]) {
+    const ctx = make({ env: { ...env, CLAUDE_PLUGIN_OPTION_AUTO_SAVE: "false" } });
+    const text = handle("SessionStart", { session_id: "a", cwd: "/work/app" }, ctx).hookSpecificOutput.additionalContext;
+    assert.match(text, /only when they ask/);
+    assert.match(text, /\/peka:remember/);
+    assert.doesNotMatch(text, /When the user corrects you|fix the memory/);
+  }
+});
 
 test("SessionStart remembers the project, marks it active, and briefs its memories", () => {
   const ctx = make();

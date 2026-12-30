@@ -41,6 +41,7 @@ test("loadConfig defaults", () => {
     skillInterval: 60,
     reviewerModel: "sonnet",
     curatorModel: "opus",
+    autoSave: true,
     autoCommit: true,
     curatorIntervalDays: 7,
     staleAfterDays: 14,
@@ -61,14 +62,18 @@ test("loadConfig parses options", () => {
   const cfg = loadConfig({
     CLAUDE_PLUGIN_OPTION_MEMORY_INTERVAL: "5",
     CLAUDE_PLUGIN_OPTION_SKILL_INTERVAL: "0",
+    CLAUDE_PLUGIN_OPTION_CURATOR_INTERVAL_DAYS: "0",
     CLAUDE_PLUGIN_OPTION_REVIEWER_MODEL: "haiku",
     CLAUDE_PLUGIN_OPTION_CURATOR_MODEL: "inherit",
+    CLAUDE_PLUGIN_OPTION_AUTO_SAVE: "false",
     CLAUDE_PLUGIN_OPTION_AUTO_COMMIT: "false",
   });
   assert.equal(cfg.memoryInterval, 5);
   assert.equal(cfg.skillInterval, 0);
+  assert.equal(cfg.curatorIntervalDays, 0);
   assert.equal(cfg.reviewerModel, "haiku");
   assert.equal(cfg.curatorModel, "inherit");
+  assert.equal(cfg.autoSave, false);
   assert.equal(cfg.autoCommit, false);
 });
 
@@ -76,11 +81,13 @@ test("loadConfig rejects invalid values", () => {
   const cfg = loadConfig({
     CLAUDE_PLUGIN_OPTION_MEMORY_INTERVAL: "-3",
     CLAUDE_PLUGIN_OPTION_SKILL_INTERVAL: "abc",
+    CLAUDE_PLUGIN_OPTION_CURATOR_INTERVAL_DAYS: "never",
     CLAUDE_PLUGIN_OPTION_REVIEWER_MODEL: "gpt",
     CLAUDE_PLUGIN_OPTION_AUTO_COMMIT: "maybe",
   });
   assert.equal(cfg.memoryInterval, 10);
   assert.equal(cfg.skillInterval, 60);
+  assert.equal(cfg.curatorIntervalDays, 7);
   assert.equal(cfg.reviewerModel, "sonnet");
   assert.equal(cfg.autoCommit, true);
 });
