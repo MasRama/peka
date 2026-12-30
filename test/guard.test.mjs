@@ -28,7 +28,7 @@ test("allows markdown edits in skills for PEKA agents only", () => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "---\nname: deploy\ndescription: d\n---\nold step\n");
   const input = { file_path: file, old_string: "old step", new_string: "new step" };
-  for (const agent of ["peka:reviewer", "peka:curator", "peka:learner"]) {
+  for (const agent of ["peka:reviewer", "peka:curator"]) {
     const r = classify("Edit", input, d, claudeSkills, agent);
     assert.equal(r.decision, "allow", agent);
     assert.equal(r.kind, "skill");
@@ -144,10 +144,10 @@ test("executable skill content is caught in every form", () => {
     fm("context: fork\n"),
   ];
   for (const content of risky) {
-    assert.equal(classify("Write", { file_path: file, content }, d, claudeSkills, "peka:learner").decision, null, content);
+    assert.equal(classify("Write", { file_path: file, content }, d, claudeSkills, "peka:reviewer").decision, null, content);
   }
   const ok = fm("when_to_use: deploys\nargument-hint: <env>\nmetadata:\n  origin: peka\n");
-  assert.equal(classify("Write", { file_path: file, content: ok }, d, claudeSkills, "peka:learner").decision, "allow");
+  assert.equal(classify("Write", { file_path: file, content: ok }, d, claudeSkills, "peka:reviewer").decision, "allow");
 });
 
 test("an Edit is judged by the file it produces", () => {
@@ -165,14 +165,12 @@ test("an Edit is judged by the file it produces", () => {
   assert.equal(classify("Edit", all, d, claudeSkills, "peka:curator").decision, "allow");
 });
 
-test("each PEKA agent may write only its own actions file", () => {
+test("only the curator may write its actions file", () => {
   const { d, claudeSkills } = setup();
-  const cur = path.join(d.state, "curator-actions.json");
-  const lrn = path.join(d.state, "learner-actions.json");
-  assert.equal(classify("Write", { file_path: cur }, d, claudeSkills, "peka:curator").decision, "allow");
-  assert.equal(classify("Write", { file_path: lrn }, d, claudeSkills, "peka:learner").decision, "allow");
-  assert.equal(classify("Write", { file_path: cur }, d, claudeSkills, "peka:learner").decision, null);
-  assert.equal(classify("Write", { file_path: lrn }, d, claudeSkills, "peka:curator").decision, null);
+  const file = path.join(d.state, "curator-actions.json");
+  assert.equal(classify("Write", { file_path: file }, d, claudeSkills, "peka:curator").decision, "allow");
+  assert.equal(classify("Write", { file_path: file }, d, claudeSkills, "peka:reviewer").decision, null);
+  assert.equal(classify("Write", { file_path: file }, d, claudeSkills).decision, null);
 });
 
 test("refuses writes that grow a memory or skill past its size budget", async () => {

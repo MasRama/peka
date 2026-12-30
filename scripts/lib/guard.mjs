@@ -30,11 +30,7 @@ export function isInside(child, parent) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-const PEKA_AGENTS = new Set(["peka:reviewer", "peka:curator", "peka:learner"]);
-const ACTION_FILES = new Map([
-  ["peka:curator", "curator-actions.json"],
-  ["peka:learner", "learner-actions.json"],
-]);
+const PEKA_AGENTS = new Set(["peka:reviewer", "peka:curator"]);
 // Frontmatter keys a learned skill may carry. Anything else (hooks, allowed-tools, shell, model,
 // context, agent, quoted or flow-style keys) can change what the skill does when it runs.
 const PLAIN_KEYS = new Set(["name", "description", "when_to_use", "argument-hint", "metadata", "license", "version"]);
@@ -140,9 +136,8 @@ export function classify(toolName, toolInput, d, claudeSkillsDir, agentType) {
     }
   }
 
-  const base = path.basename(real);
-  if (/^(curator|learner)-actions\.json$/.test(base) && path.dirname(real) === resolveReal(d.state)) {
-    return { decision: ACTION_FILES.get(agentType) === base ? "allow" : null, kind: "state" };
+  if (real === path.join(resolveReal(d.state), "curator-actions.json")) {
+    return { decision: agentType === "peka:curator" ? "allow" : null, kind: "state" };
   }
   return { decision: null };
 }

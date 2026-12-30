@@ -11,7 +11,6 @@ import { claudeHome, devinHome, dirs, isDevinRuntime, pekaHome } from "./lib/pat
 const event = process.argv[2] ?? "";
 const env = process.env;
 const WRITE_TOOLS = new Set(["Write", "Edit", "write", "edit"]);
-const HEADLESS = new Set(["sdk-cli", "claude-code-github-action", "mcp"]);
 let d = null;
 
 function logError(dir, message) {
@@ -85,9 +84,10 @@ async function dispatch(ev, input, dir) {
       const { loadSession, markActive, recordLastSession, saveSession } = await import("./lib/state.mjs");
       const s = loadSession(dir, input.session_id);
       if (s.project !== undefined) {
-        if (s.activeAgent && s.activeAgent.promptId !== (input.prompt_id ?? null)) delete s.activeAgent;
-        s.turnsSinceMemory += 1;
-        saveSession(dir, input.session_id, s);
+        if (s.activeAgent && s.activeAgent.promptId !== (input.prompt_id ?? null)) {
+          delete s.activeAgent;
+          saveSession(dir, input.session_id, s);
+        }
         markActive(dir, s.project, new Date());
         const cwd = devin ? input?.cwd || env.DEVIN_PROJECT_DIR || env.CLAUDE_PROJECT_DIR || process.cwd() : input?.cwd;
         recordLastSession(dir, cwd, input.session_id);
@@ -96,24 +96,13 @@ async function dispatch(ev, input, dir) {
     }
   }
 
-  // Fast path: Stop early exits without loading handlers when subagent, headless, or stop_hook_active.
-  if (ev === "Stop") {
-    if (input.agent_id || input.stop_hook_active || HEADLESS.has(env.CLAUDE_CODE_ENTRYPOINT)) return null;
-    const tasks = Array.isArray(input.background_tasks) ? input.background_tasks : [];
-    if (tasks.some((t) => t?.type === "subagent" && typeof t.agent_type === "string" && t.agent_type.startsWith("peka:"))) {
-      return null;
-    }
-  }
-
   // Fast path: PostToolUse for the 99.9% of tool calls that do not write to PEKA memory/skills or run_subagent.
   if (ev === "PostToolUse") {
     if (input.agent_id) return null;
     const tool = input.tool_name;
     if (!devin || tool !== "run_subagent") {
-      const { loadSession, saveSession } = await import("./lib/state.mjs");
-      const s = loadSession(dir, input.session_id);
+      const s = devin ? (await import("./lib/state.mjs")).loadSession(dir, input.session_id) : null;
       const activeDevin =
-        devin &&
         Boolean(s?.activeAgent) &&
         (!input?.prompt_id || !s.activeAgent.promptId || s.activeAgent.promptId === input.prompt_id);
 
@@ -149,8 +138,6 @@ async function dispatch(ev, input, dir) {
         return handle(ev, input, contextFrom(env));
       }
 
-      s.toolsSinceSkill += 1;
-      saveSession(dir, input.session_id, s);
       return null;
     }
   }

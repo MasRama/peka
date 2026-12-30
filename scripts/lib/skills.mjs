@@ -417,7 +417,7 @@ export function memoryIndexChars(d) {
 }
 
 // What loads into every session and has grown past its budget. The curator must bring each
-// back under; until it does, PEKA asks for a curator run once a day.
+// back under; until it does, a session start says so once a week.
 export function budgetProblems(d, precomputed = null) {
   const over = (what, chars, budget) =>
     chars > budget ? [`${what}: ${chars} characters, ${chars - budget} over its ${budget} budget`] : [];

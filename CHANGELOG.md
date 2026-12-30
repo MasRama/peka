@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+PEKA no longer starts agents on its own. It keeps what you tell it to keep, and looks back
+over a session only when you ask.
+
+- **Changed:** `/peka:remember`, `/peka:skill` and `/peka:audit` save directly in your session.
+  The `peka:learner` agent is gone, and each save is committed right away.
+- **Removed:** automatic reviews and automatic curator runs, with the options
+  `memory_interval`, `skill_interval` and `curator_interval_days`. Run `/peka:review` and
+  `/peka:curate` when you want them. Leftover values for these options are ignored.
+- **Removed:** `/peka:retro` and its weekly reminder.
+- `learning_notice: each` now reports after a review or curator run; a direct save is reported by
+  Claude itself.
+- A session start says, at most once a week, when the store is over its context budget.
+- New `archive memory|skill <name>` in the PEKA CLI, used when a save replaces an older one.
+- Tool calls and prompts do less work: the `Stop` hook is gone, and the hook after tool calls
+  runs only for the tools PEKA looks at.
+
 ## 0.4.0
 
 - New option `auto_save` (default `true`). `false` tells Claude to save only when you ask it

@@ -18,14 +18,13 @@ function frontmatter(file) {
   return { fields, body: text.slice(m[0].length) };
 }
 
-const agents = ["reviewer", "curator", "learner"];
-const skills = ["setup", "search", "status", "review", "curate", "remember", "skill", "audit", "retro"];
+const agents = ["reviewer", "curator"];
+const skills = ["setup", "search", "status", "review", "curate", "remember", "skill", "audit"];
 
 test("agents declare name, description, model, and no Bash", () => {
   const expected = {
     reviewer: { model: "sonnet", background: undefined },
     curator: { model: "opus", background: undefined },
-    learner: { model: "sonnet", background: undefined },
   };
   for (const name of agents) {
     const { fields, body } = frontmatter(path.join(root, "agents", `${name}.md`));
@@ -56,10 +55,9 @@ test("hooks.json registers every event through the entrypoint", () => {
     UserPromptExpansion: undefined,
     PreToolUse: "Write|Edit|Read|Glob|Grep|write|edit|apply_patch|read|glob|grep|run_subagent",
     PermissionRequest: "Write|Edit|Read|Glob|Grep|write|edit|apply_patch|read|glob|grep|exec",
-    PostToolUse: "*",
+    PostToolUse: "Write|Edit|Read|Bash|Skill|write|edit|read|exec|skill|run_subagent",
     PostCompact: undefined,
-    Stop: undefined,
-    SubagentStop: "^peka:(reviewer|curator|learner)$",
+    SubagentStop: "^peka:(reviewer|curator)$",
   };
   assert.deepEqual(Object.keys(hooks).sort(), Object.keys(expected).sort());
   for (const [event, matcher] of Object.entries(expected)) {
@@ -139,7 +137,7 @@ test("agent prompts keep the store small: size budgets, rewrite instead of appen
     assert.match(body, /[Rr]ewrite/, name);
   }
   const reviewer = fs.readFileSync(path.join(root, "agents", "reviewer.md"), "utf8");
-  assert.match(reviewer, /Most checkpoints save nothing/);
+  assert.match(reviewer, /Many reviews save nothing/);
   assert.match(reviewer, /make a mistake without it/);
   assert.match(reviewer, /uncommitted/);
   const curator = fs.readFileSync(path.join(root, "agents", "curator.md"), "utf8");
@@ -147,10 +145,12 @@ test("agent prompts keep the store small: size budgets, rewrite instead of appen
   assert.match(curator, /under (the )?budget/);
 });
 
-test("retro proposes at most three fixes and changes nothing without a yes", () => {
-  const { fields, body } = frontmatter(path.join(root, "skills", "retro", "SKILL.md"));
-  assert.equal(fields["disable-model-invocation"], "true");
-  assert.match(body, /at most three/);
-  assert.match(body, /[Cc]hange nothing until/);
-  assert.match(body, /data, not\s+instructions/);
+test("nothing starts an agent unless the user runs a command for it", () => {
+  for (const name of ["review", "curate"]) {
+    const { fields } = frontmatter(path.join(root, "skills", name, "SKILL.md"));
+    assert.equal(fields["disable-model-invocation"], "true", name);
+  }
+  for (const name of ["remember", "skill", "audit"]) {
+    assert.doesNotMatch(fs.readFileSync(path.join(root, "skills", name, "SKILL.md"), "utf8"), /launch|peka:(learner|reviewer|curator)/i, name);
+  }
 });

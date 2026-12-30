@@ -265,32 +265,44 @@ test("show prints a memory or skill in full and rejects paths", () => {
   assert.equal(s.run("show").status, 2);
 });
 
-test("learn prepares a digest and the learner launch instruction", () => {
+test("learn tells the main agent where and how to save, without an agent", () => {
   const s = sandbox();
   s.run("setup", "--apply");
-  const dir = path.join(s.claude, "projects", "-work-a");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(fixture, path.join(dir, "sess-1.jsonl"));
-  for (const mode of ["decide", "skill"]) {
-    const r = s.run("learn", "--session", "sess-1", "--mode", mode);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /peka:learner/);
-    assert.match(r.stdout, new RegExp(`Mode: ${mode}`));
-    assert.match(r.stdout, /Request: /);
-    assert.match(fs.readFileSync(r.stdout.match(/Digest: (\S+)/)[1], "utf8"), /stop using npm/);
+  const learn = (mode) => s.run("learn", "--session", "sess-1", "--mode", mode).stdout;
+  const both = learn("decide");
+  for (const needle of [path.join(s.home, "memory"), path.join(s.home, "skills"), "Project: ", "type: user | feedback", "2500", "6000", "Never store a password"]) {
+    assert.ok(both.includes(needle), needle);
   }
-  const sess = () => JSON.parse(fs.readFileSync(path.join(s.home, "state", "sessions", "sess-1.json"), "utf8"));
-  assert.equal(sess().toolsSinceSkill, 0);
-  assert.equal(sess().lastDigestLine, 0, "the next review still sees the whole conversation");
-  fs.writeFileSync(path.join(s.home, "state", "sessions", "sess-1.json"), JSON.stringify({ turnsSinceMemory: 7, toolsSinceSkill: 9, lastDigestLine: 0 }));
-  s.run("learn", "--session", "sess-1", "--mode", "decide");
-  assert.deepEqual(sess(), { turnsSinceMemory: 0, toolsSinceSkill: 9, lastDigestLine: 0 });
-  assert.match(s.run("learn", "--session", "sess-1", "--mode", "decide").stdout, /learner-actions\.json/);
+  assert.match(both, /Do not launch an agent/);
+  assert.doesNotMatch(both, /learner|Digest/);
+  assert.doesNotMatch(learn("skill"), /type: user/);
+  assert.doesNotMatch(learn("memory"), /SKILL\.md/);
+  assert.equal(s.run("learn").status, 0, "a missing session id is fine");
   assert.equal(s.run("learn", "--session", "--mode", "skill").status, 2, "a missing id must not swallow the next flag");
-  const none = s.run("learn", "--session", "missing", "--mode", "decide");
-  assert.equal(none.status, 0, none.stderr);
-  assert.match(none.stdout, /Digest: none/);
   assert.equal(s.run("learn", "--session", "x", "--mode", "bogus").status, 2);
+});
+
+test("archive moves a memory or skill aside and leaves pinned skills alone", () => {
+  const s = sandbox();
+  s.run("setup", "--apply");
+  const memory = path.join(s.home, "memory", "old.md");
+  fs.writeFileSync(memory, "---\nname: old\ndescription: d\n---\n");
+  for (const name of ["old", "keep"]) {
+    fs.mkdirSync(path.join(s.home, "skills", name), { recursive: true });
+    fs.writeFileSync(path.join(s.home, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: d\n---\n`);
+  }
+  s.run("pin", "keep");
+  assert.equal(s.run("archive", "memory", "old").status, 0);
+  assert.equal(fs.existsSync(memory), false);
+  assert.ok(fs.existsSync(path.join(s.home, "archive", "memory", "old.md")));
+  assert.doesNotMatch(fs.readFileSync(path.join(s.home, "memory", "MEMORY.md"), "utf8"), /old\.md/);
+  assert.ok(fs.existsSync(path.join(s.home, "skills", "old")), "the skill of the same name stays");
+  assert.equal(s.run("archive", "skill", "old").status, 0);
+  assert.ok(fs.existsSync(path.join(s.home, "archive", "skills", "old", "SKILL.md")));
+  assert.match(s.run("archive", "skill", "keep").stderr, /pinned/);
+  assert.equal(s.run("archive", "memory", "MEMORY").status, 1);
+  assert.equal(s.run("archive", "memory", "../state/setup").status, 1);
+  assert.equal(s.run("archive", "old").status, 2);
 });
 
 test("audit reports misplaced knowledge and store problems", () => {

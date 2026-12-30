@@ -2,48 +2,24 @@
   "name": "peka",
   "displayName": "PEKA",
   "version": "0.4.0",
-  "description": "Your coding agent learns from experience. Global memory and background learning for Claude Code and Devin CLI.",
+  "description": "Your coding agent remembers what you teach it. One global memory and skill library for Claude Code and Devin CLI.",
   "author": {
     "name": "MasRama"
   },
   "license": "MIT",
   "keywords": ["memory", "learning", "skills", "self-improving", "hooks"],
   "userConfig": {
-    "memory_interval": {
-      "type": "number",
-      "title": "Memory review interval",
-      "description": "User turns without a memory write before PEKA runs a background review. 0 turns it off.",
-      "default": 10,
-      "min": 0,
-      "max": 1000
-    },
-    "skill_interval": {
-      "type": "number",
-      "title": "Skill review interval",
-      "description": "Tool calls without a skill write before PEKA runs a background review. 0 turns it off.",
-      "default": 60,
-      "min": 0,
-      "max": 1000
-    },
-    "curator_interval_days": {
-      "type": "number",
-      "title": "Curator interval (days)",
-      "description": "Days between curator runs. It also runs early while the store is over its context budget. 0 turns both off; /peka:curate always works.",
-      "default": 7,
-      "min": 0,
-      "max": 365
-    },
     "reviewer_model": {
       "type": "string",
       "title": "Reviewer model",
-      "description": "Model for the background reviewer.",
+      "description": "Model for /peka:review.",
       "options": ["sonnet", "opus", "haiku", "inherit"],
       "default": "sonnet"
     },
     "curator_model": {
       "type": "string",
       "title": "Curator model",
-      "description": "Model for the weekly curator.",
+      "description": "Model for /peka:curate.",
       "options": ["sonnet", "opus", "haiku", "inherit"],
       "default": "opus"
     },
@@ -56,13 +32,13 @@
     "auto_commit": {
       "type": "boolean",
       "title": "Auto-commit",
-      "description": "Commit ~/.peka to its local git history after each review.",
+      "description": "Commit ~/.peka to its local git history after each save.",
       "default": true
     },
     "learning_notice": {
       "type": "string",
       "title": "Learning notice",
-      "description": "How PEKA tells you what it saved: weekly (one line a week), each (a line after every save), or off. /peka:status log always works.",
+      "description": "How PEKA tells you what it saved: weekly (one line a week), each (a line after every review), or off. /peka:status log always works.",
       "options": ["weekly", "each", "off"],
       "default": "weekly"
     }

@@ -14,11 +14,6 @@ function option(env, key, fileConfig, snakeKey, camelKey) {
   return String(fromFile).trim();
 }
 
-function interval(raw, fallback) {
-  if (raw === undefined || !/^\d+$/.test(raw)) return fallback;
-  return Number(raw);
-}
-
 function model(raw, fallback) {
   return raw && MODELS.has(raw.toLowerCase()) ? raw.toLowerCase() : fallback;
 }
@@ -48,13 +43,10 @@ export function loadFileConfig(d) {
 
 export function loadConfig(env = process.env, fileConfig = {}) {
   return {
-    memoryInterval: interval(option(env, "MEMORY_INTERVAL", fileConfig, "memory_interval", "memoryInterval"), 10),
-    skillInterval: interval(option(env, "SKILL_INTERVAL", fileConfig, "skill_interval", "skillInterval"), 60),
     reviewerModel: model(option(env, "REVIEWER_MODEL", fileConfig, "reviewer_model", "reviewerModel"), "sonnet"),
     curatorModel: model(option(env, "CURATOR_MODEL", fileConfig, "curator_model", "curatorModel"), "opus"),
     autoSave: bool(option(env, "AUTO_SAVE", fileConfig, "auto_save", "autoSave"), true),
     autoCommit: bool(option(env, "AUTO_COMMIT", fileConfig, "auto_commit", "autoCommit"), true),
-    curatorIntervalDays: interval(option(env, "CURATOR_INTERVAL_DAYS", fileConfig, "curator_interval_days", "curatorIntervalDays"), 7),
     staleAfterDays: 14,
     archiveAfterDays: 30,
     // A skill nobody has used yet was probably not worth saving; retire it sooner.

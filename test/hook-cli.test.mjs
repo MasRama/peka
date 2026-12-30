@@ -20,7 +20,7 @@ function run(event, stdin, setUp = true) {
 }
 
 test("garbage stdin exits 0 with no output", () => {
-  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStop", "Bogus"]) {
+  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStop", "Bogus"]) {
     for (const stdin of ["", "not json", "{\"tool_input\":", "[]"]) {
       const r = run(event, stdin);
       assert.equal(r.status, 0, `${event} ${stdin}`);
@@ -49,7 +49,7 @@ test("an internal error is logged, not raised", () => {
   assert.match(fs.readFileSync(path.join(home, "state", "peka.log"), "utf8"), /SessionStart/);
 });
 
-test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, UserPromptExpansion, and Stop accurately", () => {
+test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, and UserPromptExpansion accurately", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "peka-fast-hook-"));
   const home = path.join(tmp, "peka");
   const claude = path.join(tmp, "claude");
@@ -72,18 +72,14 @@ test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, UserProm
   const preAllow = call("PreToolUse", { session_id: "s1", tool_name: "Write", tool_input: { file_path: memFile, content: "hi" } });
   assert.equal(JSON.parse(preAllow.stdout).hookSpecificOutput.permissionDecision, "allow");
 
-  // PostToolUse: normal Bash increments toolsSinceSkill; PEKA memory write resets turnsSinceMemory & builds MEMORY.md.
+  // PostToolUse: a normal tool call leaves no trace; a PEKA memory write builds MEMORY.md.
   call("SessionStart", { session_id: "s1", cwd: tmp });
   call("UserPromptSubmit", { session_id: "s1", cwd: tmp });
   call("PostToolUse", { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
-  let sess = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s1.json"), "utf8"));
-  assert.equal(sess.turnsSinceMemory, 1);
-  assert.equal(sess.toolsSinceSkill, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s1.json"), "utf8")), { lastDigestLine: 0, project: null });
 
   fs.writeFileSync(memFile, "---\nname: note\ndescription: A note\n---\nBody\n");
   call("PostToolUse", { session_id: "s1", tool_name: "Write", tool_input: { file_path: memFile } });
-  sess = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s1.json"), "utf8"));
-  assert.equal(sess.turnsSinceMemory, 0);
   assert.match(fs.readFileSync(path.join(home, "memory", "MEMORY.md"), "utf8"), /A note/);
 
   // UserPromptExpansion: non-PEKA command is no-op; PEKA skill records usage.
@@ -91,11 +87,6 @@ test("hook fast paths handle PreToolUse, PostToolUse, UserPromptSubmit, UserProm
   call("UserPromptExpansion", { session_id: "s1", command_name: "deploy" });
   const usage = JSON.parse(fs.readFileSync(path.join(home, "state", "usage.json"), "utf8"));
   assert.equal(usage.skills.deploy.uses, 1);
-
-  // Stop with stop_hook_active returns immediately.
-  const stop = call("Stop", { session_id: "s1", stop_hook_active: true });
-  assert.equal(stop.status, 0);
-  assert.equal(stop.stdout, "");
 });
 
 test("the PostToolUse fast path passes shell commands that name a skill on to the handler", () => {
@@ -118,7 +109,5 @@ test("the PostToolUse fast path passes shell commands that name a skill on to th
     assert.equal(r.stdout, "");
   }
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state", "usage.json"), "utf8")).skills.deploy.uses, 1);
-  const session = JSON.parse(fs.readFileSync(path.join(home, "state", "sessions", "s.json"), "utf8"));
-  assert.equal(session.toolsSinceSkill, 4);
   assert.equal(fs.existsSync(path.join(home, "state", "peka.log")), false);
 });

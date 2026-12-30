@@ -10,7 +10,7 @@ import { isDevinRuntime, devinHome, devinSessionsDb, dirs, ensureDirs } from "..
 import { loadConfig, loadFileConfig } from "../scripts/lib/config.mjs";
 import { classify } from "../scripts/lib/guard.mjs";
 import { handle, contextFrom } from "../scripts/lib/handlers.mjs";
-import { loadSession, saveSession, loadUsage, loadCurator, lastSessionFor } from "../scripts/lib/state.mjs";
+import { loadSession, loadUsage, loadCurator, lastSessionFor } from "../scripts/lib/state.mjs";
 import {
   buildDevinDigest,
   entriesForDevinMessage,
@@ -114,15 +114,14 @@ test("isDevinRuntime, devinHome, devinSessionsDb, and file config work cleanly",
   ensureDirs(d);
   fs.writeFileSync(
     path.join(d.home, "config.json"),
-    JSON.stringify({ memory_interval: 4, skill_interval: 25, learning_notice: "each", auto_commit: false }),
+    JSON.stringify({ reviewer_model: "haiku", learning_notice: "each", auto_commit: false }),
   );
   const fromFile = loadConfig({}, loadFileConfig(d));
-  assert.equal(fromFile.memoryInterval, 4);
-  assert.equal(fromFile.skillInterval, 25);
+  assert.equal(fromFile.reviewerModel, "haiku");
   assert.equal(fromFile.learningNotice, "each");
   assert.equal(fromFile.autoCommit, false);
-  const envWins = loadConfig({ PEKA_MEMORY_INTERVAL: "7" }, loadFileConfig(d));
-  assert.equal(envWins.memoryInterval, 7);
+  const envWins = loadConfig({ PEKA_REVIEWER_MODEL: "opus" }, loadFileConfig(d));
+  assert.equal(envWins.reviewerModel, "opus");
 });
 
 test("devin-sessions walks main_chain_id, strips T3/Devin wrappers, and skips abandoned branches", () => {
@@ -334,9 +333,8 @@ test("Devin PreToolUse, PermissionRequest, and PostToolUse bracket run_subagent 
   // Simulate reviewer writing the skill and completing its internal tool call.
   fs.mkdirSync(path.dirname(skillFile), { recursive: true });
   fs.writeFileSync(skillFile, skillContent);
-  saveSession(ctx.d, "s1", { ...loadSession(ctx.d, "s1"), toolsSinceSkill: 5 });
   handle("PostToolUse", { session_id: "s1", prompt_id: "p1", tool_name: "write", tool_input: { file_path: skillFile } }, ctx);
-  assert.equal(loadSession(ctx.d, "s1").toolsSinceSkill, 5, "subagent internal tools do not bump main counter");
+  assert.notEqual(execFileSync("git", ["status", "--porcelain"], { cwd: ctx.d.home }).toString(), "", "committed when the subagent finishes");
 
   // Foreground peka:reviewer finishes -> PostToolUse(run_subagent) runs finishPekaAgent!
   const done = handle(
@@ -390,34 +388,6 @@ test("Devin PreToolUse, PermissionRequest, and PostToolUse bracket run_subagent 
     ),
     null,
   );
-});
-
-test("Devin Stop uses sessions.db digest and returns decision: block with run_subagent instruction", () => {
-  const { ctx, workDir } = makeDevinCtx();
-  seedDevinDb(ctx.devinDbPath, [
-    {
-      id: "devin-s2",
-      cwd: workDir,
-      ts: T0.getTime(),
-      head: 2,
-      nodes: [
-        { id: 1, parent: null, msg: { role: "user", content: "Always run pnpm lint before commit." } },
-        { id: 2, parent: 1, msg: { role: "assistant", content: "Got it, will run pnpm lint." } },
-      ],
-    },
-  ]);
-  saveSession(ctx.d, "devin-s2", { turnsSinceMemory: 10, toolsSinceSkill: 0, lastDigestLine: 0 });
-
-  const out = handle("Stop", { session_id: "devin-s2", stop_hook_active: false, last_assistant_message: "Got it, will run pnpm lint." }, ctx);
-  assert.equal(out.decision, "block");
-  assert.match(out.reason, /run_subagent/);
-  assert.match(out.reason, /profile: "peka:reviewer"/);
-  assert.match(out.reason, /is_background: false/);
-  const digestFile = out.reason.match(/Digest: (\S+)/)[1];
-  assert.match(fs.readFileSync(digestFile, "utf8"), /Always run pnpm lint before commit/);
-
-  // Second stop with stop_hook_active: true must NOT loop.
-  assert.equal(handle("Stop", { session_id: "devin-s2", stop_hook_active: true }, ctx), null);
 });
 
 test("Devin tracks skill usage via /name in UserPromptSubmit and lowercase skill/read in PostToolUse", () => {
@@ -497,7 +467,7 @@ test("peka CLI works end-to-end in Devin runtime (setup, learn/review without CL
 
   const lrn = run("learn", "--session", "${CLAUDE_SESSION_ID}", "--mode", "decide");
   assert.equal(lrn.status, 0, lrn.stderr);
-  assert.match(lrn.stdout, /profile: "peka:learner"/);
+  assert.match(lrn.stdout, /Save it yourself now/);
 
   const srch = run("search", "caddy", "staging");
   assert.equal(srch.status, 0, srch.stderr);

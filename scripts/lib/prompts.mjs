@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { MEMORY_MAX_CHARS, SKILL_MAX_CHARS } from "./guard.mjs";
 import { projectEntries } from "./memory-index.mjs";
 
 function modelLine(model) {
@@ -23,14 +24,13 @@ function launch(agent, model, lead, fields, { runtime = "claude" } = {}) {
   ].join("\n");
 }
 
-export function reviewerInstruction({ digest, focus, d, model, project = null, runtime = "claude" }) {
+export function reviewerInstruction({ digest, d, model, project = null, runtime = "claude" }) {
   return launch(
     "peka:reviewer",
     model,
-    "PEKA learning checkpoint.",
+    "PEKA review.",
     [
       `Digest: ${digest}`,
-      `Focus: ${focus}`,
       `Project: ${project ?? "none"}`,
       `Memory dir: ${d.memory}`,
       `Skills dir: ${d.skills}`,
@@ -85,7 +85,7 @@ export function sessionBrief(
       : `PEKA is active. Your memory in ${d.memory} is global: every project reads and writes the same store, and its index MEMORY.md is already in your context.`,
     `- Before starting a task, scan the index for entries that apply (this project, the user's preferences, the tools involved) and read those files. Follow them without being asked.`,
     autoSave
-      ? `- When the user corrects you, states a preference, teaches you how to do something, or asks you to remember something, run /peka:remember right away; do not save the memory yourself. PEKA decides whether it becomes a memory or a skill. When they ask for a procedure to be saved as a skill, run /peka:skill. Do not write skills into ${skillsPath} unless the user asks for a personal skill there.`
+      ? `- When the user corrects you, states a preference, teaches you how to do something, or asks you to remember something, run /peka:remember right away: it tells you where and how to save it. For a procedure they want as a skill, run /peka:skill. Do not write skills into ${skillsPath} unless the user asks for a personal skill there.`
       : `- The user turned automatic saving off (auto_save). Save something only when they ask for it to be remembered or saved: then run /peka:remember, or /peka:skill for a procedure. A correction, a preference or something they teach you is not such a request: apply it in this session, and do not run those commands or write memory files for it. Do not write skills into ${skillsPath} unless the user asks for a personal skill there.`,
     `- Project-specific memories and skills carry metadata.project: <project>. PEKA builds MEMORY.md from the memory files, so do not edit the index by hand.`,
     `- A memory can be out of date. If it conflicts with what you observe now, trust what you observe and ${autoSave ? "fix the memory" : "tell the user"}.`,
@@ -100,22 +100,67 @@ export function sessionBrief(
   return lines.join("\n");
 }
 
-export function learnerInstruction({ digest, mode, d, model, project = null, runtime = "claude" }) {
-  const firstLine =
-    runtime === "devin"
-      ? `Launch the \`peka:learner\` subagent now using \`run_subagent\` with profile: "peka:learner" and is_background: false. Give it this prompt: fill in the Request: line as described and copy the other lines exactly.`
-      : `Launch the \`peka:learner\` agent now. ${modelLine(model)} Give it this prompt: fill in the Request: line as described and copy the other lines exactly.`;
+const DECIDE = [
+  `Decide where it goes:`,
+  `- Memory: one fact, preference, correction or pointer that stays true for weeks ("I use pnpm", "staging is 10.0.0.5").`,
+  `- Skill: a procedure, with steps, pitfalls and a way to check it worked ("how to deploy an API to staging"). Something the user taught you to do is almost always a skill.`,
+  `- Both: put the steps in the skill and any fact that is useful on its own in a memory.`,
+];
+
+// What the main agent needs to save something itself, printed by `peka learn`.
+export function saveGuide({ mode, d, project = null }) {
+  const lead =
+    mode === "decide" ? DECIDE : [`Save it as a ${mode}. If it plainly is not one, save what fits and say why.`];
   return [
-    firstLine,
+    `Save it yourself now with the Write or Edit tool, not through the shell: PEKA indexes, links and commits a save when it sees one of those. Do not launch an agent.`,
     ``,
-    `Request: <the user's words: what they want remembered or saved, plus anything from this conversation the request refers to>`,
-    `Mode: ${mode}`,
-    `Project: ${project ?? "none"}`,
-    `Digest: ${digest ?? "none"}`,
     `Memory dir: ${d.memory}`,
     `Skills dir: ${d.skills}`,
-    `Actions file: ${path.join(d.state, "learner-actions.json")}`,
+    `Project: ${project ?? "none"}`,
     ``,
-    `When it finishes, tell the user in one line what was saved and where (memory or skill).`,
+    ...lead,
+    ``,
+    `First read any existing memory or skill that looks related (MEMORY.md is the index). If one covers this, update that file instead of adding a second one, and rewrite it so it says what is true now: no dated notes, no session history.`,
+    ``,
+    ...(mode === "skill"
+      ? []
+      : [
+          `Memory: ${path.join(d.memory, "<short-kebab-name>.md")}, at most ${MEMORY_MAX_CHARS} characters`,
+          ``,
+          `---`,
+          `name: <short-kebab-name>`,
+          `description: <one short line that states the fact itself; it is the index line>`,
+          `metadata:`,
+          `  type: user | feedback | project | reference`,
+          `  project: <project>`,
+          `---`,
+          ``,
+          `<the fact; for feedback and project memories add **Why:** and **How to apply:** lines>`,
+          ``,
+        ]),
+    ...(mode === "memory"
+      ? []
+      : [
+          `Skill: ${path.join(d.skills, "<kebab-name>", "SKILL.md")}, at most ${SKILL_MAX_CHARS} characters`,
+          ``,
+          `---`,
+          `name: <kebab-name>`,
+          `description: <when to use this skill, one or two sentences>`,
+          `metadata:`,
+          `  project: <project>`,
+          `---`,
+          ``,
+          `<title, when to use it, the steps that worked, the pitfalls, how to check it worked>`,
+          ``,
+          `Write a skill for the kind of task, not this one incident. It is guidance, never automation: no other frontmatter keys (hooks, allowed-tools, shell) and no blocks that run commands.`,
+          ``,
+        ]),
+    `Rules:`,
+    `- Keep the project line only when this matters in certain projects alone (several names separated by commas). Leave it out for anything true everywhere.`,
+    `- Use absolute dates. Never store a password, token or key; store where it lives.`,
+    `- Do not edit MEMORY.md or memory/projects/. PEKA builds the index, links skills and commits after each save.`,
+    `- To retire a memory or skill that this replaces, run the PEKA CLI with: archive memory <name>, or archive skill <name>. It is moved to the archive, not deleted.`,
+    ``,
+    `Then tell the user in one line what you saved and whether it is a memory or a skill.`,
   ].join("\n");
 }
