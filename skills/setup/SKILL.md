@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up PEKA global memory and background learning. Use when the user runs /peka:setup or asks to turn PEKA on.
+description: Set up PEKA global memory and skills. Use when the user runs /peka:setup or asks to turn PEKA on.
 disable-model-invocation: true
 allowed-tools:
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" setup --check)
@@ -15,10 +15,9 @@ If `${CLAUDE_PLUGIN_ROOT}` is not expanded in your environment (e.g. Devin CLI),
 2. Explain to the user, briefly and in their language:
    - PEKA keeps one global memory and a library of learned skills in `~/.peka`, shared by
      every project, with local git history as a safety net.
-   - Every few turns a reviewer agent saves what is worth remembering (the session pauses
-     briefly while it works and ends with one line on what it saved), and
-     about once a week a curator agent tidies it. Both run as normal subagents and count
-     toward usage like any other subagent.
+   - Claude saves what the user teaches or asks it to remember (`/peka:remember`). PEKA never
+     starts an agent on its own. `/peka:review` and `/peka:curate` run one when the user
+     asks, and it counts toward usage like any other subagent.
    - In Claude Code: the exact settings changes listed in the check output (a backup of
      `settings.json` is written before anything changes). In Devin CLI: `setup --apply`
      initializes `~/.peka` and links skills to `~/.config/devin/skills` (no `settings.json`
@@ -34,6 +33,5 @@ If `${CLAUDE_PLUGIN_ROOT}` is not expanded in your environment (e.g. Devin CLI),
    - Write it into the PEKA memory directory shown by setup, using the same frontmatter
      format (`name`, `description`, `metadata.type`). Merge duplicates, and name the
      project inside project-specific memories, because the memory is now shared.
-   - Add one line per imported memory to `MEMORY.md` in that directory.
    - Leave the original files where they are.
 6. Tell the user to start a new session so the global memory loads.

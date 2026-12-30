@@ -176,70 +176,15 @@ function readIncrementalChunk(transcriptPath, fromByte) {
   }
 }
 
-const TAIL_CHUNK_START = 256 * 1024;
-
-// When the caller only needs the tail (`fromLine <= 0` and `needLineCount === false`, e.g. `peka learn`),
-// read exponentially growing chunks from EOF so a 50 MB transcript only touches ~256 KB.
-function readTailDigestOnly(transcriptPath, maxChars, lastEntry) {
-  let fd;
-  try {
-    fd = fs.openSync(transcriptPath, "r");
-    const size = fs.fstatSync(fd).size;
-    if (size === 0) return lastEntry ? keepTail([lastEntry], maxChars) : "";
-
-    let windowSize = Math.min(size, TAIL_CHUNK_START);
-    while (true) {
-      const offset = size - windowSize;
-      const buf = Buffer.allocUnsafe(windowSize);
-      let read = 0;
-      while (read < windowSize) {
-        const n = fs.readSync(fd, buf, read, windowSize - read, offset + read);
-        if (n <= 0) break;
-        read += n;
-      }
-      const view = read === windowSize ? buf : buf.subarray(0, read);
-      const lastNl = view.lastIndexOf(10);
-      // If we started mid-file, skip the leading partial line by starting after the first newline.
-      let startOffset = 0;
-      if (offset > 0) {
-        const firstNl = view.indexOf(10);
-        startOffset = firstNl === -1 ? view.length : firstNl + 1;
-      }
-      if (lastNl >= startOffset) {
-        const tail = collectTail(view, startOffset, lastNl, maxChars, lastEntry);
-        if (tail.full || offset === 0) return finishTail(tail, maxChars);
-      } else if (offset === 0) {
-        return lastEntry ? keepTail([lastEntry], maxChars) : "";
-      }
-      windowSize = Math.min(size, windowSize * 4);
-    }
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors.
-      }
-    }
-  }
-}
-
 export function buildDigest(
   transcriptPath,
   fromLine,
-  { maxChars = 60000, lastAssistantMessage, fromByte, needLineCount = true } = {},
+  { maxChars = 60000, lastAssistantMessage, fromByte } = {},
 ) {
   const last = clean(lastAssistantMessage);
   const lastEntry = last ? `ASSISTANT: ${clip(last, 2000)}` : null;
 
   // Tail-only fast path for callers that do not track line numbers (e.g. `peka learn`).
-  if (!needLineCount && fromLine <= 0 && fromByte === undefined) {
-    const text = readTailDigestOnly(transcriptPath, maxChars, lastEntry);
-    if (text !== null) return { text, toLine: 0 };
-    return { text: "", toLine: fromLine };
-  }
 
   // Fast incremental path: only read bytes appended since the previous digest.
   if (typeof fromByte === "number" && fromByte > 0 && fromLine > 0) {

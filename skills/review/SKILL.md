@@ -1,6 +1,6 @@
 ---
 name: review
-description: Make PEKA learn from the current session right now instead of waiting for the next automatic checkpoint.
+description: Have a PEKA agent read the current session and save what is worth keeping for future sessions.
 disable-model-invocation: true
 allowed-tools:
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" review *)

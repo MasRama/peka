@@ -160,3 +160,16 @@ export function buildIndex(d) {
     return { changed: false, overflow: 0, memories: null, indexText: null };
   }
 }
+
+// Retired memories are moved aside, never removed. Returns where the file went, or null.
+export function archiveMemory(d, name, now) {
+  if (!name.endsWith(".md") || name === "MEMORY.md") return null;
+  const file = path.join(d.memory, name);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const dir = path.join(d.home, "archive", "memory");
+  fs.mkdirSync(dir, { recursive: true });
+  let dest = path.join(dir, name);
+  if (fs.existsSync(dest)) dest = path.join(dir, `${name.slice(0, -3)}-${now.toISOString().replace(/[-:.TZ]/g, "")}.md`);
+  fs.renameSync(file, dest);
+  return dest;
+}

@@ -7,6 +7,7 @@ allowed-tools:
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" audit)
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" show *)
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" learn *)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" archive *)
 ---
 
 # Audit PEKA
@@ -44,9 +45,10 @@ with a `.git`, `node_modules`, or `.env` are refused; pass that reason on.
 4. Ask which fixes to apply. Then:
    - **Conversions and project tags**: run
      `node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" learn --session "${CLAUDE_SESSION_ID}" --mode decide`
-     and launch `peka:learner` as it says, with a `Request:` that lists each approved
-     fix precisely (for example "convert memory deploy-howto into a skill and retire the
-     memory; set metadata.project: abqary-new on memory abq-billing").
+     and follow it for each approved fix. To convert, write the new file first, then
+     retire the old one with `node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" archive memory <name>` (or
+     `archive skill <name>`). To tag, add `project:` under `metadata:` and change nothing
+     else.
    - **Adoptions**: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" adopt <skill>` for
      each one approved.
    - Skills flagged as able to run commands: show them to the user; change nothing

@@ -4,7 +4,6 @@ import path from "node:path";
 import {
   claudeHome,
   devinHome,
-  devinSessionsDb,
   dirs,
   ensureDirs,
   expandHome,
@@ -16,7 +15,6 @@ import { loadConfig, loadFileConfig } from "./config.mjs";
 import {
   isSetUp,
   loadCurator,
-  loadDigestOffset,
   loadNotice,
   loadSession,
   loadUsage,
@@ -25,7 +23,6 @@ import {
   readJson,
   recordLastSession,
   saveCurator,
-  saveDigestOffset,
   saveNotice,
   saveSession,
   saveUsage,
@@ -41,23 +38,19 @@ import {
   recordUse,
   syncLinks,
   syncProjectLinks,
-  writeCuratorReport,
 } from "./skills.mjs";
-import { buildDigest, writeDigest } from "./digest.mjs";
-import { loadRetro, saveRetro } from "./retro.mjs";
-import { buildDevinDigest } from "./devin-sessions.mjs";
-import { curatorInstruction, reviewerInstruction, sessionBrief } from "./prompts.mjs";
+import { sessionBrief } from "./prompts.mjs";
 import { autoCommit, ensureRepo } from "./git.mjs";
-import { buildIndex } from "./memory-index.mjs";
+import { archiveMemory, buildIndex } from "./memory-index.mjs";
 import { projectOf, repoOf } from "./project.mjs";
 import { changesSince, commitExists, describe, headCommit, mergeItems, summarize } from "./changes.mjs";
 
 const DAY = 86400000;
 const HOUR = 3600000;
 const SHELL_TOOLS = new Set(["Bash", "exec"]);
-const PEKA_AGENT = /^peka:(reviewer|curator|learner)$/;
+const PEKA_AGENT = /^peka:(reviewer|curator)$/;
 // Entry points with no one at the keyboard: `claude -p`, the GitHub action, `claude mcp serve`.
-// A checkpoint there would replace the run's real output with a launch message.
+// A reminder there would be spent on nobody.
 const HEADLESS = new Set(["sdk-cli", "claude-code-github-action", "mcp"]);
 
 export function contextFrom(env = process.env, now = new Date()) {
@@ -71,7 +64,6 @@ export function contextFrom(env = process.env, now = new Date()) {
     runtime: isDevinRuntime(env) ? "devin" : "claude",
     claudeSkillsDir: path.join(claudeHome(env), "skills"),
     devinSkillsDir: path.join(devinHome(env), "skills"),
-    devinDbPath: devinSessionsDb(env),
     cliPath: root ? path.join(root, "scripts", "peka.mjs") : null,
     userHome: env.HOME?.trim() || os.homedir(),
   };
@@ -94,10 +86,6 @@ function isActiveDevinSubagent(ctx, input, s) {
     Boolean(s?.activeAgent) &&
     (!input?.prompt_id || !s.activeAgent.promptId || s.activeAgent.promptId === input.prompt_id)
   );
-}
-
-function stamp(now) {
-  return now.toISOString().replace(/[-:.TZ]/g, "");
 }
 
 function since(now, iso) {
@@ -183,7 +171,7 @@ function weeklyNotice(ctx) {
   const n = loadNotice(ctx.d);
   if (n.lastNoticeAt && since(ctx.now, n.lastNoticeAt) < 7 * DAY) return null;
   const head = headCommit(ctx.d.home);
-  const reseed = () => saveNotice(ctx.d, { lastNoticeAt: ctx.now.toISOString(), lastNoticeCommit: head });
+  const reseed = () => saveNotice(ctx.d, { ...n, lastNoticeAt: ctx.now.toISOString(), lastNoticeCommit: head });
   if (!n.lastNoticeAt) return reseed(), null;
   if (n.lastNoticeCommit && !commitExists(ctx.d.home, n.lastNoticeCommit)) return reseed(), null;
   const commits = n.lastNoticeCommit
@@ -194,19 +182,16 @@ function weeklyNotice(ctx) {
   return text ? `PEKA this week: ${text}. Details: /peka:status log` : null;
 }
 
-// Once a week, a reminder that a retro is due. It only reminds: a retro reads a lot and asks
-// questions, so it runs when the user wants it, not in the middle of other work.
-function retroNudge(ctx) {
+// Nothing tidies the store on its own, so say when it costs more context than it should: at
+// most once a week, and never as an agent run.
+function budgetNotice(ctx) {
   if (ctx.cfg.learningNotice === "off" || HEADLESS.has(ctx.env?.CLAUDE_CODE_ENTRYPOINT)) return null;
-  const r = loadRetro(ctx.d);
-  if (!r.lastRunAt && !r.seededAt) {
-    saveRetro(ctx.d, { ...r, seededAt: ctx.now.toISOString() });
-    return null;
-  }
-  const last = [r.lastRunAt, r.lastNudgeAt, r.seededAt].filter(Boolean).sort().at(-1);
-  if (since(ctx.now, last) < 7 * DAY) return null;
-  saveRetro(ctx.d, { ...r, lastNudgeAt: ctx.now.toISOString() });
-  return "PEKA: run /peka:retro to see which corrections you keep repeating, and fix them for good.";
+  const n = loadNotice(ctx.d);
+  if (since(ctx.now, n.lastBudgetAt) < 7 * DAY) return null;
+  const problems = budgetProblems(ctx.d);
+  if (!problems.length) return null;
+  saveNotice(ctx.d, { ...n, lastBudgetAt: ctx.now.toISOString() });
+  return `PEKA: the store is over budget: ${problems.join("; ")}. Run /peka:curate to tidy it.`;
 }
 
 function sessionStart(input, ctx) {
@@ -252,7 +237,7 @@ function sessionStart(input, ctx) {
   const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories, autoSave: ctx.cfg.autoSave }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
   // One PEKA line at a time: a reminder that is due waits for the next session start.
-  const notice = [historyWarning(ctx), weeklyNotice(ctx) ?? retroNudge(ctx)].filter(Boolean).join("\n");
+  const notice = [historyWarning(ctx), weeklyNotice(ctx) ?? budgetNotice(ctx)].filter(Boolean).join("\n");
   return notice ? { systemMessage: notice, hookSpecificOutput: out } : { hookSpecificOutput: out };
 }
 
@@ -274,7 +259,6 @@ function userPromptSubmit(input, ctx) {
   if (s.activeAgent && s.activeAgent.promptId !== (input.prompt_id ?? null)) {
     delete s.activeAgent;
   }
-  s.turnsSinceMemory += 1;
   const project = sessionProject(ctx, input, s);
   saveSession(ctx.d, input.session_id, s);
   markActive(ctx.d, project, ctx.now);
@@ -425,6 +409,12 @@ function unmanagedSkillWrite(input, ctx) {
   };
 }
 
+function savedName(ctx, input, kind) {
+  const file = resolveReal(input.tool_input.file_path);
+  const name = kind === "skill" ? path.relative(resolveReal(ctx.d.skills), file).split(path.sep)[0] : path.basename(file, ".md");
+  return `${kind} ${name}`;
+}
+
 function postToolUse(input, ctx) {
   if (ctx.runtime === "devin" && input.tool_name === "run_subagent") {
     const profile = input.tool_input?.profile;
@@ -451,17 +441,11 @@ function postToolUse(input, ctx) {
     return null;
   }
 
-  s.toolsSinceSkill += 1;
   const { kind } = classify(input.tool_name, input.tool_input, ctx.d, skillsDirFor(ctx));
-  if (kind === "memory") {
-    s.turnsSinceMemory = 0;
-    buildIndex(ctx.d);
-  }
-  if (kind === "skill") {
-    s.toolsSinceSkill = 0;
-    sync(ctx, sessionRepo(ctx, input));
-  }
-  saveSession(ctx.d, input.session_id, s);
+  // Saved by the main agent itself, so there is no later moment to index, link and commit it.
+  if (kind === "memory") buildIndex(ctx.d);
+  if (kind === "skill") sync(ctx, sessionRepo(ctx, input));
+  if (kind === "memory" || kind === "skill") commit(ctx, `peka: save ${savedName(ctx, input, kind)}`);
 
   let used = null;
   if (input.tool_name === "Skill" || input.tool_name === "skill") used = input.tool_input?.skill;
@@ -471,88 +455,13 @@ function postToolUse(input, ctx) {
   return unmanagedSkillWrite(input, ctx);
 }
 
-function pekaAgentRunning(input) {
-  const tasks = Array.isArray(input.background_tasks) ? input.background_tasks : [];
-  return tasks.some((t) => t?.type === "subagent" && typeof t.agent_type === "string" && t.agent_type.startsWith("peka:"));
-}
-
-function reviewPrompt(input, ctx, s) {
-  const { memoryInterval, skillInterval } = ctx.cfg;
-  const memoryDue = memoryInterval > 0 && s.turnsSinceMemory >= memoryInterval;
-  const skillDue = skillInterval > 0 && s.toolsSinceSkill >= skillInterval;
-  if (!memoryDue && !skillDue) return null;
-
-  const hasTranscript = typeof input.transcript_path === "string" && input.transcript_path.trim() !== "";
-  const savedOff = hasTranscript ? loadDigestOffset(ctx.d, input.session_id) : null;
-  const fromByte = savedOff && savedOff.line === s.lastDigestLine ? savedOff.byte : 0;
-  const digest = hasTranscript
-    ? buildDigest(expandHome(input.transcript_path), s.lastDigestLine, {
-        lastAssistantMessage: input.last_assistant_message,
-        fromByte,
-      })
-    : ctx.runtime === "devin"
-      ? buildDevinDigest(ctx.devinDbPath, input.session_id, s.lastDigestLine, { lastAssistantMessage: input.last_assistant_message })
-      : { text: "", toLine: s.lastDigestLine };
-  if (!digest.text) return null;
-
-  const cwd = inputCwd(input, ctx);
-  const file = writeDigest(ctx.d, { sessionId: input.session_id, cwd, text: digest.text, now: ctx.now });
-
-  if (memoryDue) s.turnsSinceMemory = 0;
-  if (skillDue) s.toolsSinceSkill = 0;
-  s.lastDigestLine = digest.toLine;
-  saveSession(ctx.d, input.session_id, s);
-  if (hasTranscript && digest.toByte !== undefined) saveDigestOffset(ctx.d, input.session_id, digest.toLine, digest.toByte);
-
-  const focus = memoryDue && skillDue ? "memory and skills" : memoryDue ? "memory" : "skills";
-  const project = s.project !== undefined ? s.project : projectOf(cwd, { home: ctx.userHome });
-  const runtime = ctx.runtime === "devin" ? "devin" : "claude";
-  const instruction = reviewerInstruction({ digest: file, focus, d: ctx.d, model: ctx.cfg.reviewerModel, project, runtime });
-  return runtime === "devin" ? { decision: "block", reason: instruction } : context("Stop", instruction);
-}
-
-function curatorPrompt(ctx) {
-  // 0 = only when the user runs /peka:curate, also while the store is over budget.
-  if (ctx.cfg.curatorIntervalDays === 0) return null;
-  const c = loadCurator(ctx.d);
-  if (!c.lastRunAt && !c.seededAt) {
-    c.seededAt = ctx.now.toISOString();
-    saveCurator(ctx.d, c);
-    return null;
-  }
-  if (since(ctx.now, c.lastPromptAt) < 24 * HOUR) return null;
-  const { overflow } = buildIndex(ctx.d);
-  const due = since(ctx.now, c.lastRunAt ?? c.seededAt) >= ctx.cfg.curatorIntervalDays * DAY;
-  // Over budget, the store costs context in every session; do not wait for the weekly run.
-  const overBudget = budgetProblems(ctx.d).length > 0;
-  if (!due && !overBudget) return null;
-
-  const report = writeCuratorReport(ctx.d, loadUsage(ctx.d), ctx.now, { overflow, home: ctx.userHome });
-  c.lastPromptAt = ctx.now.toISOString();
-  saveCurator(ctx.d, c);
-  const lead = overBudget ? "PEKA maintenance is due: the store is over budget." : undefined;
-  const runtime = ctx.runtime === "devin" ? "devin" : "claude";
-  const instruction = curatorInstruction({ report, d: ctx.d, model: ctx.cfg.curatorModel, lead, runtime });
-  return runtime === "devin" ? { decision: "block", reason: instruction } : context("Stop", instruction);
-}
-
-function stop(input, ctx) {
-  if (input.stop_hook_active || pekaAgentRunning(input)) return null;
-  if (HEADLESS.has(ctx.env?.CLAUDE_CODE_ENTRYPOINT)) return null;
-  const s = loadSession(ctx.d, input.session_id);
-  if (ctx.runtime === "devin" && s.activeAgent) {
-    delete s.activeAgent;
-    saveSession(ctx.d, input.session_id, s);
-  }
-  return reviewPrompt(input, ctx, s) ?? curatorPrompt(ctx);
-}
-
 function plainName(name) {
   return typeof name === "string" && name !== "" && !/[\\/]/.test(name) && !name.includes("..");
 }
 
-function applyActions(ctx, role) {
-  const file = path.join(ctx.d.state, `${role}-actions.json`);
+// What the curator asked to retire.
+function applyActions(ctx) {
+  const file = path.join(ctx.d.state, "curator-actions.json");
   if (!fs.existsSync(file)) return;
   const actions = readJson(file, {});
   fs.rmSync(file, { force: true });
@@ -572,22 +481,13 @@ function applyActions(ctx, role) {
   }
   saveUsage(ctx.d, usage);
 
-  // "Deleted" memories are moved aside, never removed.
-  const memoryArchive = path.join(ctx.d.home, "archive", "memory");
   const retired = [];
   for (const name of Array.isArray(actions.deleteMemories) ? actions.deleteMemories : []) {
-    if (!plainName(name) || !name.endsWith(".md") || name === "MEMORY.md") continue;
-    const target = path.join(ctx.d.memory, name);
-    if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) continue;
-    fs.mkdirSync(memoryArchive, { recursive: true });
-    let dest = path.join(memoryArchive, name);
-    if (fs.existsSync(dest)) dest = path.join(memoryArchive, `${name.slice(0, -3)}-${stamp(ctx.now)}.md`);
-    fs.renameSync(target, dest);
-    retired.push(name);
+    if (plainName(name) && archiveMemory(ctx.d, name, ctx.now)) retired.push(name);
   }
   log(
     ctx.d,
-    `${role} actions: archived skills [${archived.join(", ")}], kept pinned [${kept.join(", ")}], archived memories [${retired.join(", ")}]`,
+    `curator actions: archived skills [${archived.join(", ")}], kept pinned [${kept.join(", ")}], archived memories [${retired.join(", ")}]`,
   );
 }
 
@@ -606,8 +506,8 @@ function pruneDigests(ctx) {
 }
 
 function finishPekaAgent(role, input, ctx) {
-  if (role !== "reviewer") applyActions(ctx, role);
   if (role === "curator") {
+    applyActions(ctx);
     const c = loadCurator(ctx.d);
     c.lastRunAt = ctx.now.toISOString();
     saveCurator(ctx.d, c);
@@ -619,10 +519,7 @@ function finishPekaAgent(role, input, ctx) {
   commit(ctx, `peka: ${role} update`);
   const noticeText = eachNoticeText(ctx, before);
   const left = role === "curator" ? budgetProblems(ctx.d) : [];
-  const next = ctx.cfg.curatorIntervalDays === 0 ? "Run /peka:curate to continue." : "The curator runs again tomorrow.";
-  const warningText = left.length
-    ? `PEKA: still over budget: ${left.join("; ")}. ${next}`
-    : null;
+  const warningText = left.length ? `PEKA: still over budget: ${left.join("; ")}. Run /peka:curate to continue.` : null;
   return { noticeText, warningText };
 }
 
@@ -670,8 +567,6 @@ export function handle(event, input, ctx) {
       return permissionRequest(input, ctx);
     case "PostToolUse":
       return mainAgent ? postToolUse(input, ctx) : null;
-    case "Stop":
-      return mainAgent ? stop(input, ctx) : null;
     case "SubagentStop":
       return subagentStop(input, ctx);
     default:

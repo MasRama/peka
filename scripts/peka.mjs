@@ -90,9 +90,6 @@ async function setup(args) {
       writeJsonAtomic(path.join(d.state, "setup.json"), { version: "0.4.0", at: now.toISOString(), memoryDir, runtime: "devin" });
       if (!fs.existsSync(configFile)) {
         writeJsonAtomic(configFile, {
-          memory_interval: 10,
-          skill_interval: 60,
-          curator_interval_days: 7,
           reviewer_model: "sonnet",
           curator_model: "opus",
           auto_save: true,
@@ -263,8 +260,8 @@ async function status() {
     ...listingSummary(d, summaryStats),
     ...skillGroups(skills, usage, conflicts, projects, skillAge),
     "",
-    `Curator: ${cfg.curatorIntervalDays ? `every ${cfg.curatorIntervalDays} days` : "only on /peka:curate"}, last run ${curator.lastRunAt ?? "never"}`,
-    `Review every ${cfg.memoryInterval} turns (memory) / ${cfg.skillInterval} tool calls (skills); reviewer ${cfg.reviewerModel}, curator ${cfg.curatorModel}, auto-commit ${cfg.autoCommit ? "on" : "off"}`,
+    `Last /peka:curate: ${curator.lastRunAt ?? "never"}`,
+    `Saving what you teach it: ${cfg.autoSave ? "on" : "only when you ask"}; reviewer ${cfg.reviewerModel}, curator ${cfg.curatorModel}, auto-commit ${cfg.autoCommit ? "on" : "off"}`,
     "Open one in full with /peka:status show <name>.",
   );
   const oversized = oversizedItems(d, items);
@@ -424,40 +421,44 @@ async function learn(args) {
   const mode = option(args, "--mode") ?? "decide";
   const rawId = option(args, "--session");
   if (!MODES.has(mode)) throw new UsageError(`--mode must be one of: ${[...MODES].join(", ")}`);
-  const id = await resolveSessionId(rawId);
-  if (rawId === undefined && !id && runtime === "claude") throw new UsageError("learn needs --session <id>");
   requireSetup();
-  const [cfg, { loadSession, saveSession }, { learnerInstruction }, { projectOf }] = await Promise.all([
-    getConfig(),
+  const [{ loadSession }, { saveGuide }, { projectOf }] = await Promise.all([
     import("./lib/state.mjs"),
     import("./lib/prompts.mjs"),
     import("./lib/project.mjs"),
   ]);
-  let session = null;
-  if (plainName(id)) {
-    // The user is saving by hand, so the next automatic review of the same kind can wait.
-    session = loadSession(d, id);
-    saveSession(d, id, mode === "skill" ? { ...session, toolsSinceSkill: 0 } : { ...session, turnsSinceMemory: 0 });
+  // The session's own project wins: the shell may have moved to another folder since.
+  const id = await resolveSessionId(rawId);
+  const saved = id ? loadSession(d, id).project : undefined;
+  out(saveGuide({ mode, d, project: saved !== undefined ? saved : projectOf(process.cwd()) }));
+}
+
+async function archive([kind, rawName]) {
+  if ((kind !== "memory" && kind !== "skill") || !rawName) throw new UsageError("archive needs memory <name> or skill <name>");
+  requireSetup();
+  const name = kind === "memory" && rawName.endsWith(".md") ? rawName.slice(0, -3) : rawName;
+  if (!plainName(name)) throw new Error(`Not a ${kind} name: "${rawName}".`);
+  const [cfg, { archiveMemory, buildIndex }, { archiveSkill, globalSkills, listSkills, syncLinks }, { loadUsage, saveUsage }, { autoCommit }] =
+    await Promise.all([
+      getConfig(),
+      import("./lib/memory-index.mjs"),
+      import("./lib/skills.mjs"),
+      import("./lib/state.mjs"),
+      import("./lib/git.mjs"),
+    ]);
+  if (kind === "memory") {
+    if (!archiveMemory(d, `${name}.md`, now)) throw new Error(`No memory named "${name}".`);
+    buildIndex(d);
+  } else {
+    if (!listSkills(d).includes(name)) throw new Error(`No PEKA skill named "${name}".`);
+    const usage = loadUsage(d);
+    if (usage.skills[name]?.pinned) throw new Error(`${name} is pinned. Unpin it first with /peka:status unpin ${name}.`);
+    archiveSkill(d, name, now, usage);
+    saveUsage(d, usage);
+    syncLinks(d, skillsDir(), globalSkills(d));
   }
-  let digest = null;
-  if (plainName(id)) {
-    const transcript = findTranscript(id);
-    if (transcript) {
-      const { buildDigest, writeDigest } = await import("./lib/digest.mjs");
-      const built = buildDigest(transcript, 0, { maxChars: 30000, needLineCount: false });
-      if (built?.text) digest = writeDigest(d, { sessionId: id, cwd: process.cwd(), text: built.text, now });
-    } else {
-      const [{ buildDevinDigest, hasDevinSession }, { writeDigest }] = await Promise.all([
-        import("./lib/devin-sessions.mjs"),
-        import("./lib/digest.mjs"),
-      ]);
-      const built = hasDevinSession(devinDb, id) ? buildDevinDigest(devinDb, id, 0, { maxChars: 30000 }) : null;
-      if (built?.text) digest = writeDigest(d, { sessionId: id, cwd: process.cwd(), text: built.text, now });
-    }
-  }
-  const saved = session ? session.project : undefined;
-  const project = saved !== undefined ? saved : projectOf(process.cwd());
-  out(learnerInstruction({ digest, mode, d, model: cfg.reviewerModel, project, runtime }));
+  if (cfg.autoCommit) autoCommit(d.home, `peka: archive ${kind} ${name}`);
+  out(`Archived ${kind} ${name}. It is kept in ${path.join(d.home, "archive")}.`);
 }
 
 function show(name) {
@@ -541,15 +542,15 @@ async function review(args) {
   }
   if (!digest.text) throw new Error("This session has nothing to review yet.");
   const file = writeDigest(d, { sessionId: id, cwd: process.cwd(), text: digest.text, now });
-  saveSession(d, id, { ...s, turnsSinceMemory: 0, toolsSinceSkill: 0, lastDigestLine: digest.toLine });
+  saveSession(d, id, { ...s, lastDigestLine: digest.toLine });
   if (transcript && digest.toByte !== undefined) saveDigestOffset(d, id, digest.toLine, digest.toByte);
   const project = s.project !== undefined ? s.project : projectOf(process.cwd());
-  out(reviewerInstruction({ digest: file, focus: "memory and skills", d, model: cfg.reviewerModel, project, runtime }));
+  out(reviewerInstruction({ digest: file, d, model: cfg.reviewerModel, project, runtime }));
 }
 
 async function curate() {
   requireSetup();
-  const [cfg, { buildIndex }, { budgetProblems, writeCuratorReport }, { loadCurator, loadUsage, saveCurator }, { curatorInstruction }] =
+  const [cfg, { buildIndex }, { budgetProblems, writeCuratorReport }, { loadUsage }, { curatorInstruction }] =
     await Promise.all([
       getConfig(),
       import("./lib/memory-index.mjs"),
@@ -559,47 +560,8 @@ async function curate() {
     ]);
   const { overflow } = buildIndex(d);
   const report = writeCuratorReport(d, loadUsage(d), now, { overflow });
-  const c = loadCurator(d);
-  c.lastPromptAt = now.toISOString();
-  saveCurator(d, c);
   const lead = budgetProblems(d).length ? "PEKA maintenance: the store is over budget." : "PEKA maintenance is due.";
   out(curatorInstruction({ report, d, model: cfg.curatorModel, lead, runtime }));
-}
-
-async function retro(args) {
-  requireSetup();
-  const { buildReport, collectTurns, loadRetro, saveRetro } = await import("./lib/retro.mjs");
-  const state = loadRetro(d);
-  if (args[0] === "done") {
-    args.shift();
-    const added = [];
-    for (const decision of ["applied", "declined"]) {
-      for (let what = option(args, `--${decision}`); what !== undefined; what = option(args, `--${decision}`)) {
-        added.push({ at: now.toISOString(), decision, what: what.replace(/\s+/g, " ").trim() });
-      }
-    }
-    if (!added.length || args.length) throw new UsageError('retro done needs --applied "<fix>" or --declined "<fix>"');
-    saveRetro(d, { ...state, decisions: [...state.decisions, ...added] });
-    return out(...added.map((x) => `Recorded as ${x.decision}: ${x.what}`));
-  }
-  const rawDays = option(args, "--days") ?? "7";
-  const project = option(args, "--project");
-  if (!/^\d+$/.test(rawDays) || Number(rawDays) < 1) throw new UsageError("--days takes a whole number of days");
-  if (args.length) throw new UsageError(`retro does not know "${args[0]}"`);
-  const days = Math.min(Number(rawDays), 365);
-  const found = collectTurns(claude, { days, now, project });
-  if (!found.sessions.length) return out(`Nothing typed in the last ${days} days${project ? ` in projects matching "${project}"` : ""}.`);
-  const report = buildReport(found, { days, now, decisions: state.decisions });
-  // Kept with the digests, which are removed after 7 days.
-  fs.mkdirSync(d.digests, { recursive: true });
-  const file = path.join(d.digests, `retro-${now.toISOString().replace(/[-:.TZ]/g, "")}.md`);
-  fs.writeFileSync(file, report.text);
-  saveRetro(d, { ...state, lastRunAt: now.toISOString() });
-  out(
-    `Report: ${file}`,
-    `Messages: ${report.shown} of ${report.total}, from ${report.sessions} sessions in ${days} days`,
-    `Memory index: ${path.join(d.memory, "MEMORY.md")}`,
-  );
 }
 
 async function history(raw) {
@@ -635,7 +597,7 @@ const commands = {
   search: () => search(args),
   review: () => review(args),
   curate,
-  retro: () => retro(args),
+  archive: () => archive(args),
   log: () => history(args[0]),
 };
 
@@ -644,7 +606,7 @@ try {
   await commands[command]();
 } catch (err) {
   if (err instanceof UsageError) {
-    process.stderr.write(`peka: ${err.message}\nUsage: peka setup --check|--apply [--runtime devin|claude] | legacy | status | where | show <name> | audit | adopt <skill> | learn [--session <id>] --mode decide|skill|memory | pin <skill> | unpin <skill> | search <terms…> [--project p] [--limit n] | review [--session <id>] | curate | retro [--days n] [--project p] | retro done --applied|--declined <fix> | log [days]\n`);
+    process.stderr.write(`peka: ${err.message}\nUsage: peka setup --check|--apply [--runtime devin|claude] | legacy | status | where | show <name> | audit | adopt <skill> | learn [--session <id>] --mode decide|skill|memory | pin <skill> | unpin <skill> | search <terms…> [--project p] [--limit n] | review [--session <id>] | curate | archive memory|skill <name> | log [days]\n`);
     process.exit(2);
   }
   process.stderr.write(`${err?.name === "SettingsParseError" ? "" : "peka: "}${err.message}\n`);

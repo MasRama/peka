@@ -51,9 +51,9 @@ test("safeId strips path characters", () => {
 
 test("session state defaults and round-trips", () => {
   const d = tmpHome();
-  assert.deepEqual(loadSession(d, "s1"), { turnsSinceMemory: 0, toolsSinceSkill: 0, lastDigestLine: 0 });
-  saveSession(d, "s1", { turnsSinceMemory: 3, toolsSinceSkill: 7, lastDigestLine: 40 });
-  assert.deepEqual(loadSession(d, "s1"), { turnsSinceMemory: 3, toolsSinceSkill: 7, lastDigestLine: 40 });
+  assert.deepEqual(loadSession(d, "s1"), { lastDigestLine: 0 });
+  saveSession(d, "s1", { lastDigestLine: 40 });
+  assert.deepEqual(loadSession(d, "s1"), { lastDigestLine: 40 });
 });
 
 test("usage and curator state defaults and round-trip", () => {
@@ -61,8 +61,8 @@ test("usage and curator state defaults and round-trip", () => {
   assert.deepEqual(loadUsage(d), { skills: {} });
   saveUsage(d, { skills: { a: { uses: 1 } } });
   assert.deepEqual(loadUsage(d), { skills: { a: { uses: 1 } } });
-  assert.deepEqual(loadCurator(d), { lastRunAt: null, lastPromptAt: null, lastLifecycleAt: null });
-  saveCurator(d, { lastRunAt: "2026-01-01T00:00:00.000Z", lastPromptAt: null, lastLifecycleAt: null });
+  assert.deepEqual(loadCurator(d), { lastRunAt: null, lastLifecycleAt: null });
+  saveCurator(d, { lastRunAt: "2026-01-01T00:00:00.000Z", lastLifecycleAt: null });
   assert.equal(loadCurator(d).lastRunAt, "2026-01-01T00:00:00.000Z");
 });
 

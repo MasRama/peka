@@ -29,8 +29,8 @@ export function safeId(id) {
   return cleaned || "unknown";
 }
 
-const SESSION_DEFAULTS = { turnsSinceMemory: 0, toolsSinceSkill: 0, lastDigestLine: 0 };
-const CURATOR_DEFAULTS = { lastRunAt: null, lastPromptAt: null, lastLifecycleAt: null };
+const SESSION_DEFAULTS = { lastDigestLine: 0 };
+const CURATOR_DEFAULTS = { lastRunAt: null, lastLifecycleAt: null };
 
 function sessionFile(d, id) {
   return path.join(d.sessions, `${safeId(id)}.json`);

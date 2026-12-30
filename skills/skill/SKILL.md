@@ -4,6 +4,7 @@ description: Save a procedure as a reusable PEKA skill, available in every proje
 argument-hint: <what to turn into a skill>
 allowed-tools:
   - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" learn *)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs" archive *)
 ---
 
 # Save as a skill
@@ -22,10 +23,7 @@ together. If it is still unclear, ask one short question first.
    If `${CLAUDE_PLUGIN_ROOT}` is not expanded in your environment (e.g. Devin CLI), replace `${CLAUDE_PLUGIN_ROOT}/scripts/peka.mjs` with `<Base directory>/../../scripts/peka.mjs` (or the PEKA CLI path from the session briefing), and omit `--session "${CLAUDE_SESSION_ID}"` if `${CLAUDE_SESSION_ID}` is not expanded.
 
    If it says PEKA is not set up, tell the user to run `/peka:setup` and stop.
-2. Follow the instruction it prints: launch `peka:learner` with that prompt. In the
-   `Request:` line, put the user's words plus the concrete steps from this conversation:
-   commands that worked, the order, what went wrong, and how you confirmed success.
-3. When it finishes, tell the user in one line which skill was created or updated.
-
-Do not write the skill yourself, and never into `~/.claude/skills`; the learner puts it
-in PEKA's store, where it is versioned, curated, and available everywhere.
+2. Follow what it prints and write the skill yourself in PEKA's store, never in
+   `~/.claude/skills`. Use the concrete steps from this conversation: the commands that
+   worked, their order, what went wrong, and how you confirmed success.
+3. Tell the user in one line which skill was created or updated.
