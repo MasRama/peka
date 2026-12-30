@@ -52,8 +52,9 @@ export function loadConfig(env = process.env, fileConfig = {}) {
     skillInterval: interval(option(env, "SKILL_INTERVAL", fileConfig, "skill_interval", "skillInterval"), 60),
     reviewerModel: model(option(env, "REVIEWER_MODEL", fileConfig, "reviewer_model", "reviewerModel"), "sonnet"),
     curatorModel: model(option(env, "CURATOR_MODEL", fileConfig, "curator_model", "curatorModel"), "opus"),
+    autoSave: bool(option(env, "AUTO_SAVE", fileConfig, "auto_save", "autoSave"), true),
     autoCommit: bool(option(env, "AUTO_COMMIT", fileConfig, "auto_commit", "autoCommit"), true),
-    curatorIntervalDays: 7,
+    curatorIntervalDays: interval(option(env, "CURATOR_INTERVAL_DAYS", fileConfig, "curator_interval_days", "curatorIntervalDays"), 7),
     staleAfterDays: 14,
     archiveAfterDays: 30,
     // A skill nobody has used yet was probably not worth saving; retire it sooner.

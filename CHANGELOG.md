@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New option `auto_save` (default `true`). `false` tells Claude to save only when you ask it
+  to remember something, instead of after every correction or preference.
+- New option `curator_interval_days` (default `7`). `0` turns off the automatic curator,
+  also while the store is over its context budget, so PEKA can run without starting any
+  agent on its own. `/peka:curate` still works.
+
 ## 0.3.1
 
 - The reviewer, curator and learner always run at medium effort on Claude Code. They used to

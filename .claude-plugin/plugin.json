@@ -25,6 +25,14 @@
       "min": 0,
       "max": 1000
     },
+    "curator_interval_days": {
+      "type": "number",
+      "title": "Curator interval (days)",
+      "description": "Days between curator runs. It also runs early while the store is over its context budget. 0 turns both off; /peka:curate always works.",
+      "default": 7,
+      "min": 0,
+      "max": 365
+    },
     "reviewer_model": {
       "type": "string",
       "title": "Reviewer model",
@@ -38,6 +46,12 @@
       "description": "Model for the weekly curator.",
       "options": ["sonnet", "opus", "haiku", "inherit"],
       "default": "opus"
+    },
+    "auto_save": {
+      "type": "boolean",
+      "title": "Save what you teach it",
+      "description": "Let Claude run /peka:remember when you correct it, state a preference or teach it something. Off: it saves only when you ask.",
+      "default": true
     },
     "auto_commit": {
       "type": "boolean",

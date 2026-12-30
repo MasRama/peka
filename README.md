@@ -251,7 +251,9 @@ The reviewer and curator are ordinary Claude Code subagents running in your sess
 they count toward your usage the same way any subagent does. With the defaults, a
 reviewer (Sonnet) runs at most once every 10 turns and the curator (Opus) about once a
 week, or once a day while the store is over its context budget. To spend less, raise the intervals, pick `haiku` for the reviewer, or set an
-interval to `0` to turn that kind of review off.
+interval to `0` to turn that kind of run off. With all three intervals at `0` and
+`auto_save` off, PEKA starts no agent on its own; memory, skills and every `/peka` command
+keep working.
 
 ## Configuration
 
@@ -261,8 +263,10 @@ Set when you enable the plugin, and editable later in `/config`:
 |---|---|---|
 | `memory_interval` | `10` | your turns without a saved memory before a review (`0` = off) |
 | `skill_interval` | `60` | tool calls without a saved skill before a review (`0` = off) |
+| `curator_interval_days` | `7` | days between curator runs (`0` = only when you run `/peka:curate`, even while the store is over budget) |
 | `reviewer_model` | `sonnet` | `sonnet`, `opus`, `haiku`, or `inherit` |
 | `curator_model` | `opus` | `sonnet`, `opus`, `haiku`, or `inherit` |
+| `auto_save` | `true` | let Claude run `/peka:remember` when you correct it or state a preference (`false` = only when you ask it to remember) |
 | `auto_commit` | `true` | commit `~/.peka` after each review |
 | `learning_notice` | `weekly` | `weekly`: one line a week on what PEKA saved; `each`: one line after every save; `off`, which also turns off the weekly retro reminder |
 

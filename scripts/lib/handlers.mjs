@@ -244,11 +244,12 @@ function sessionStart(input, ctx) {
       cliPath: ctx.cliPath,
       memories,
       indexText,
+      autoSave: ctx.cfg.autoSave,
     });
     sync(ctx, repo);
     return context("SessionStart", [brief, historyWarning(ctx), weeklyNotice(ctx)].filter(Boolean).join("\n\n"));
   }
-  const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories }) };
+  const out = { hookEventName: "SessionStart", additionalContext: sessionBrief(ctx.d, project, { memories, autoSave: ctx.cfg.autoSave }) };
   if (sync(ctx, repo)) out.reloadSkills = true;
   // One PEKA line at a time: a reminder that is due waits for the next session start.
   const notice = [historyWarning(ctx), weeklyNotice(ctx) ?? retroNudge(ctx)].filter(Boolean).join("\n");
@@ -264,7 +265,7 @@ function postCompaction(input, ctx, event = "PostCompact") {
   const { memories, indexText } = buildIndex(ctx.d);
   return context(
     event,
-    sessionBrief(ctx.d, project, { runtime: "devin", includeMemory: true, cliPath: ctx.cliPath, memories, indexText }),
+    sessionBrief(ctx.d, project, { runtime: "devin", includeMemory: true, cliPath: ctx.cliPath, memories, indexText, autoSave: ctx.cfg.autoSave }),
   );
 }
 
@@ -511,6 +512,8 @@ function reviewPrompt(input, ctx, s) {
 }
 
 function curatorPrompt(ctx) {
+  // 0 = only when the user runs /peka:curate, also while the store is over budget.
+  if (ctx.cfg.curatorIntervalDays === 0) return null;
   const c = loadCurator(ctx.d);
   if (!c.lastRunAt && !c.seededAt) {
     c.seededAt = ctx.now.toISOString();
@@ -616,8 +619,9 @@ function finishPekaAgent(role, input, ctx) {
   commit(ctx, `peka: ${role} update`);
   const noticeText = eachNoticeText(ctx, before);
   const left = role === "curator" ? budgetProblems(ctx.d) : [];
+  const next = ctx.cfg.curatorIntervalDays === 0 ? "Run /peka:curate to continue." : "The curator runs again tomorrow.";
   const warningText = left.length
-    ? `PEKA: still over budget: ${left.join("; ")}. The curator runs again tomorrow.`
+    ? `PEKA: still over budget: ${left.join("; ")}. ${next}`
     : null;
   return { noticeText, warningText };
 }
