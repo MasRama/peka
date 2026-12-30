@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - New option `auto_save` (default `true`). `false` tells Claude to save only when you ask it
   to remember something, instead of after every correction or preference.
