@@ -1,6 +1,6 @@
 {
   "name": "peka",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Your coding agent remembers what you teach it. One global memory and skill library for Claude Code and Devin CLI.",
   "author": {
     "name": "MasRama"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 PEKA no longer starts agents on its own. It keeps what you tell it to keep, and looks back
 over a session only when you ask.
